@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { promises as fs, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
@@ -15,7 +16,7 @@ import {
   type GraduateObservationsResult,
 } from '../observational/index.js';
 import { startMemLoomServer } from '../server/http-server.js';
-import { MemLoomEngine, resolveVaultDir } from '../service.js';
+import { MemLoomEngine, resolveVaultDir, type DoctorCheck } from '../service.js';
 import {
   EMBEDDING_PRESET_IDS,
   FEATURE_SWITCH_NAMES,
@@ -59,6 +60,308 @@ function parseNumberOpt(
     throw new Error(`Value for ${flagName} must be <= ${opts.max}: "${raw}"`);
   }
   return parsed;
+}
+
+function collectCsvOption(value: string, previous: string[]): string[] {
+  const parsed = parseCsv(value);
+  return parsed ? [...previous, ...parsed] : previous;
+}
+
+async function pathExistsOnDisk(targetPath: string): Promise<boolean> {
+  try {
+    await fs.access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isLikelyFilesystemPath(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return false;
+  return (
+    path.isAbsolute(trimmed) ||
+    trimmed.startsWith('~/') ||
+    trimmed.endsWith('.js') ||
+    trimmed.endsWith('.mjs') ||
+    trimmed.endsWith('.cjs')
+  );
+}
+
+/**
+ * Inspect installed IDE plugin `.memloom-runtime.json` and `mcp_config.json` / `mcp.json`
+ * files and verify that configured `cliPath` (and pinned Node / MCP entrypoint paths)
+ * actually exist on disk — catching stale repo rename paths (e.g. `memloom` -> `agy-memloom`)
+ * immediately.
+ */
+export async function checkInstalledPluginPaths(options?: {
+  homeDir?: string;
+  vaultDir?: string;
+  pluginDirs?: string[];
+  forceAll?: boolean;
+}): Promise<DoctorCheck[]> {
+  const homeDir = options?.homeDir ?? os.homedir();
+  const defaultHomeVault = path.resolve(path.join(homeDir, '.memloom', 'vault'));
+  const targetVault = options?.vaultDir ? path.resolve(options.vaultDir) : undefined;
+  const explicitPluginEnv = process.env.MEMLOOM_PLUGIN_DIR?.trim();
+  const explicitDirs = [
+    ...(options?.pluginDirs ?? []),
+    ...(explicitPluginEnv ? [explicitPluginEnv] : []),
+  ].map((d) => path.resolve(d));
+
+  const runtimeTargets: Array<{ label: string; filePath: string; forced: boolean }> = [];
+  const mcpTargets: Array<{ label: string; filePath: string; forced: boolean }> = [];
+
+  for (const dir of explicitDirs) {
+    runtimeTargets.push({
+      label: `plugin-runtime (${dir})`,
+      filePath: path.join(dir, '.memloom-runtime.json'),
+      forced: true,
+    });
+    mcpTargets.push({
+      label: `plugin-mcp (${dir})`,
+      filePath: path.join(dir, 'mcp_config.json'),
+      forced: true,
+    });
+    mcpTargets.push({
+      label: `plugin-mcp (${dir})`,
+      filePath: path.join(dir, 'mcp.json'),
+      forced: true,
+    });
+  }
+
+  // Only inspect standard home-directory IDE plugin installs when no explicit pluginDirs
+  // were passed (or when forceAll is true), guarding against host pollution during temp-vault tests.
+  if (explicitDirs.length === 0 || options?.forceAll) {
+    const standardRuntimeFiles: Array<{ label: string; filePath: string }> = [
+      {
+        label: 'antigravity-runtime',
+        filePath: path.join(
+          homeDir,
+          '.gemini',
+          'config',
+          'plugins',
+          'memloom',
+          '.memloom-runtime.json'
+        ),
+      },
+      {
+        label: 'cursor-runtime',
+        filePath: path.join(
+          homeDir,
+          '.cursor',
+          'memloom',
+          '.memloom-runtime.json'
+        ),
+      },
+      {
+        label: 'claude-code-runtime',
+        filePath: path.join(
+          homeDir,
+          '.claude',
+          'memloom',
+          '.memloom-runtime.json'
+        ),
+      },
+    ];
+    for (const item of standardRuntimeFiles) {
+      runtimeTargets.push({ ...item, forced: Boolean(options?.forceAll) });
+    }
+
+    const standardMcpFiles: Array<{ label: string; filePath: string }> = [
+      {
+        label: 'antigravity-mcp-config',
+        filePath: path.join(
+          homeDir,
+          '.gemini',
+          'config',
+          'plugins',
+          'memloom',
+          'mcp_config.json'
+        ),
+      },
+      {
+        label: 'cursor-mcp-config',
+        filePath: path.join(homeDir, '.cursor', 'mcp.json'),
+      },
+      {
+        label: 'claude-code-mcp-config',
+        filePath: path.join(homeDir, '.claude.json'),
+      },
+      {
+        label: 'codex-mcp-config',
+        filePath: path.join(homeDir, '.codex', 'mcp.json'),
+      },
+    ];
+    for (const item of standardMcpFiles) {
+      mcpTargets.push({ ...item, forced: Boolean(options?.forceAll) });
+    }
+  }
+
+  const checks: DoctorCheck[] = [];
+
+  for (const target of runtimeTargets) {
+    let raw: string;
+    try {
+      raw = await fs.readFile(target.filePath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      const json = JSON.parse(raw) as unknown;
+      if (!json || typeof json !== 'object' || Array.isArray(json)) {
+        checks.push({
+          name: `plugin-path:${target.label}`,
+          ok: false,
+          detail: `Malformed JSON in ${target.filePath} (expected object)`,
+        });
+        continue;
+      }
+      parsed = json as Record<string, unknown>;
+    } catch (err: unknown) {
+      checks.push({
+        name: `plugin-path:${target.label}`,
+        ok: false,
+        detail: `Failed to parse ${target.filePath}: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      continue;
+    }
+
+    // Vault-isolation guard: skip home plugin configs bound to a different vault
+    // unless explicitly requested via --plugin-dir / MEMLOOM_PLUGIN_DIR / forceAll.
+    if (!target.forced && targetVault) {
+      const boundVault =
+        typeof parsed.vaultPath === 'string' && parsed.vaultPath.trim()
+          ? path.resolve(parsed.vaultPath.trim())
+          : defaultHomeVault;
+      if (boundVault !== targetVault) {
+        continue;
+      }
+    }
+
+    const cliPath =
+      typeof parsed.cliPath === 'string' && parsed.cliPath.trim()
+        ? parsed.cliPath.trim()
+        : undefined;
+    const nodePath =
+      typeof parsed.nodePath === 'string' && parsed.nodePath.trim()
+        ? parsed.nodePath.trim()
+        : undefined;
+
+    const missing: string[] = [];
+    if (cliPath && !(await pathExistsOnDisk(cliPath))) {
+      missing.push(`cliPath="${cliPath}"`);
+    }
+    if (nodePath && isLikelyFilesystemPath(nodePath) && !(await pathExistsOnDisk(nodePath))) {
+      missing.push(`nodePath="${nodePath}"`);
+    }
+
+    if (missing.length > 0) {
+      checks.push({
+        name: `plugin-path:${target.label}`,
+        ok: false,
+        detail: `STALE PLUGIN PATH in ${target.filePath} — missing on disk: ${missing.join(', ')}. Reinstall via "memloom install-ide --ide antigravity,cursor" (or update repo path).`,
+      });
+    } else if (cliPath || nodePath) {
+      checks.push({
+        name: `plugin-path:${target.label}`,
+        ok: true,
+        detail: `${target.filePath} verified (${cliPath ?? nodePath})`,
+      });
+    }
+  }
+
+  for (const target of mcpTargets) {
+    let raw: string;
+    try {
+      raw = await fs.readFile(target.filePath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      const json = JSON.parse(raw) as unknown;
+      if (!json || typeof json !== 'object' || Array.isArray(json)) {
+        continue;
+      }
+      parsed = json as Record<string, unknown>;
+    } catch (err: unknown) {
+      checks.push({
+        name: `plugin-path:${target.label}`,
+        ok: false,
+        detail: `Failed to parse ${target.filePath}: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      continue;
+    }
+
+    const servers = parsed.mcpServers;
+    if (!servers || typeof servers !== 'object' || Array.isArray(servers)) {
+      continue;
+    }
+    const memloomServer = (servers as Record<string, unknown>).memloom;
+    if (
+      !memloomServer ||
+      typeof memloomServer !== 'object' ||
+      Array.isArray(memloomServer)
+    ) {
+      continue;
+    }
+    const srv = memloomServer as Record<string, unknown>;
+
+    if (!target.forced && targetVault) {
+      const envObj =
+        srv.env && typeof srv.env === 'object' && !Array.isArray(srv.env)
+          ? (srv.env as Record<string, unknown>)
+          : undefined;
+      const boundVault =
+        typeof envObj?.MEMLOOM_VAULT === 'string' && envObj.MEMLOOM_VAULT.trim()
+          ? path.resolve(envObj.MEMLOOM_VAULT.trim())
+          : defaultHomeVault;
+      if (boundVault !== targetVault) {
+        continue;
+      }
+    }
+
+    const missing: string[] = [];
+    const command =
+      typeof srv.command === 'string' && srv.command.trim()
+        ? srv.command.trim()
+        : undefined;
+    if (
+      command &&
+      isLikelyFilesystemPath(command) &&
+      !(await pathExistsOnDisk(command))
+    ) {
+      missing.push(`command="${command}"`);
+    }
+
+    const args = Array.isArray(srv.args)
+      ? srv.args.filter((a): a is string => typeof a === 'string')
+      : [];
+    const cliArg = args.find((a) => isLikelyFilesystemPath(a));
+    if (cliArg && !(await pathExistsOnDisk(cliArg))) {
+      missing.push(`cliPath="${cliArg}"`);
+    }
+
+    if (missing.length > 0) {
+      checks.push({
+        name: `plugin-path:${target.label}`,
+        ok: false,
+        detail: `STALE MCP PATH in ${target.filePath} — missing on disk: ${missing.join(', ')}. Reinstall via "memloom install-ide --ide antigravity,cursor".`,
+      });
+    } else if (cliArg || (command && isLikelyFilesystemPath(command))) {
+      checks.push({
+        name: `plugin-path:${target.label}`,
+        ok: true,
+        detail: `${target.filePath} verified (${cliArg ?? command})`,
+      });
+    }
+  }
+
+  return checks;
 }
 
 function getEffectiveDir(cmd: Command, localDir?: string): string | undefined {
@@ -921,26 +1224,86 @@ export function createCliProgram(): Command {
       });
     });
 
-  // memloom ingest <connector> [--path <dir>] [--url <url>] [--auto-approve]
+  // memloom ingest <connector> [--path <dir>] [--url <url>] [--source-type <type>] [--pinned] [--verbatim] [--exclude <globs>] [--prune-missing] [--no-chunk] [--auto-approve]
   program
     .command('ingest <connector>')
     .description('Run incremental ingestion from a connector (local-files, antigravity, agent-jsonl, markdown-dir, bookmarks-json, web-url, pdf)')
     .option('-p, --path <dir>', 'Local directory or file path to ingest')
     .option('-u, --url <url>', 'Public HTTP(S) URL to ingest (for web-url connector)')
     .option('-s, --scope <scope>', 'Scope applied to ingested memories')
+    .option(
+      '--source-type <type>',
+      `Memory type for direct source imports (${MEMORY_TYPES.join('|')})`
+    )
+    .option('--pinned', 'Pin imported memories for decay and TTL immunity')
+    .option(
+      '--verbatim',
+      'Mark imported memories as verbatim immutable body (protected from Dream rewrites)'
+    )
+    .option(
+      '--read-only',
+      'Enforce read-only external source sync (never mutate external Markdown files)'
+    )
+    .option(
+      '--exclude <globs>',
+      'Comma-separated glob patterns to exclude (e.g. INDEX.md,archive/**,personal/**)',
+      collectCsvOption,
+      []
+    )
+    .option(
+      '--prune-missing',
+      'Archive orphaned derived memories whose source files were deleted or excluded'
+    )
+    .option(
+      '--no-chunk',
+      'Skip 6000-char chunk splitting when importing long local files'
+    )
     .option('--auto-approve', 'Save distilled memories directly as active instead of inbox')
     .option('--full-sync', 'Ignore saved sync cursor and rescan all items')
     .option('--dry-run', 'Run without writing files or updating cursor')
     .option('-d, --dir <path>', 'Vault directory path')
     .option('--json', 'Output JSON')
     .action(async (connector: string, opts, cmd: Command) => {
+      if (
+        opts.sourceType !== undefined &&
+        !(MEMORY_TYPES as readonly string[]).includes(String(opts.sourceType))
+      ) {
+        throw new Error(
+          `Invalid --source-type "${opts.sourceType}". Expected one of: ${MEMORY_TYPES.join(', ')}`
+        );
+      }
+      const excludePatterns: string[] | undefined =
+        Array.isArray(opts.exclude) && opts.exclude.length > 0
+          ? opts.exclude
+          : undefined;
+      const noChunk = opts.chunk === false ? true : undefined;
+      const extraConnectorOptions: Record<string, unknown> = {
+        ...(opts.path ? { path: opts.path } : {}),
+        ...(excludePatterns ? { exclude: excludePatterns } : {}),
+        ...(opts.sourceType ? { sourceType: opts.sourceType } : {}),
+        ...(opts.pinned ? { pinned: true } : {}),
+        ...(opts.verbatim ? { verbatim: true } : {}),
+        ...(opts.readOnly ? { readOnly: true } : {}),
+        ...(opts.pruneMissing ? { pruneMissing: true } : {}),
+        ...(noChunk ? { noChunk: true } : {}),
+      };
       const dir = getEffectiveDir(cmd, opts.dir);
       await withEngine(dir, async (engine) => {
         const result = await engine.ingest(connector, {
           paths: opts.path ? [opts.path] : undefined,
           url: opts.url,
-          options: opts.path ? { path: opts.path } : undefined,
+          options:
+            Object.keys(extraConnectorOptions).length > 0
+              ? extraConnectorOptions
+              : undefined,
           scope: opts.scope,
+          sourceType: opts.sourceType as MemoryType | undefined,
+          pinned: opts.pinned ? true : undefined,
+          verbatim: opts.verbatim ? true : undefined,
+          readOnly: opts.readOnly ? true : undefined,
+          exclude: excludePatterns,
+          pruneMissing: opts.pruneMissing ? true : undefined,
+          noChunk,
           autoApprove: opts.autoApprove ? true : undefined,
           fullSync: Boolean(opts.fullSync),
           dryRun: Boolean(opts.dryRun),
@@ -1224,7 +1587,8 @@ export function createCliProgram(): Command {
   // memloom doctor
   program
     .command('doctor')
-    .description('Check vault health, SQLite index sync, Node runtime, and embedding config')
+    .description('Check vault health, SQLite index sync, Node runtime, embedding config, and installed plugin cliPath existence')
+    .option('--plugin-dir <dir>', 'Explicit installed plugin directory to verify (.memloom-runtime.json / mcp_config.json)')
     .option('-d, --dir <path>', 'Vault directory path')
     .option('--json', 'Output JSON')
     .action(async (opts, cmd: Command) => {
@@ -1232,6 +1596,14 @@ export function createCliProgram(): Command {
       const engine = new MemLoomEngine({ vaultPath: dir });
       try {
         const report = await engine.doctor();
+        const pluginChecks = await checkInstalledPluginPaths({
+          vaultDir: report.vaultDir,
+          ...(opts.pluginDir ? { pluginDirs: [String(opts.pluginDir)] } : {}),
+        });
+        if (pluginChecks.length > 0) {
+          report.checks.push(...pluginChecks);
+          report.ok = report.checks.every((c) => c.ok);
+        }
         if (opts.json) {
           console.log(JSON.stringify(report, null, 2));
         } else {

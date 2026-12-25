@@ -3,7 +3,9 @@ import {
   FAST_PATH_MEMORY_TYPES,
   type Connector,
   type ConnectorSyncOptions,
+  type CreateMemoryInput,
   type DistillCandidate,
+  type DistillContext,
   type Distiller,
   type IngestResult,
   type MemoryEntry,
@@ -13,18 +15,58 @@ import {
   type RawDocument,
   type SimilarityFinder,
   type SimilarMemoryMatch,
+  type SyncCursor,
+  type UpdateMemoryInput,
 } from '../types.js';
+import {
+  extractBilingualKeywords,
+  extractHardAnchors,
+} from '../vault/extract.js';
+import { isValidIsoTimestamp } from '../vault/markdown.js';
 import { Vault } from '../vault/vault.js';
 import { CursorStore } from '../connectors/cursor-store.js';
+import { sha256 } from '../connectors/fs-utils.js';
+import { computeNormalizedBodyHash } from '../connectors/markdown-dir.js';
 import { redactSecrets } from '../connectors/redact.js';
 import {
   ConnectorRegistry,
   createDefaultConnectorRegistry,
 } from '../connectors/registry.js';
-import { HeuristicDistiller } from './heuristic.js';
+import { HeuristicDistiller, detectChatter } from './heuristic.js';
 import { LLMDistiller } from './llm.js';
 
 export type IngestMode = 'auto' | 'distill' | 'source';
+
+// @contract: src/types.ts
+interface DualSurfaceMemoryFields {
+  verbatim?: boolean;
+  checksum?: string;
+  env?: string;
+  symptom?: string;
+  sourceRelPath?: string;
+}
+
+// @contract: src/types.ts
+type ExtendedCreateMemoryInput = CreateMemoryInput & DualSurfaceMemoryFields;
+
+// @contract: src/types.ts
+type ExtendedUpdateMemoryInput = UpdateMemoryInput & DualSurfaceMemoryFields;
+
+// @contract: src/types.ts
+type ExtendedMemoryEntry = MemoryEntry & DualSurfaceMemoryFields;
+
+// @contract: src/types.ts
+type ExtendedDistillContext = DistillContext & {
+  customNoisePatterns?: readonly string[];
+};
+
+// @contract: src/types.ts
+interface ExtendedConnectorFetchResult {
+  documents: RawDocument[];
+  nextCursor?: SyncCursor;
+  deletedExternalIds?: string[];
+  deletedPaths?: string[];
+}
 
 export interface IngestPipelineOptions {
   /** Vault instance or root vault directory path. */
@@ -66,6 +108,18 @@ export interface IngestRunOptions extends ConnectorSyncOptions {
   trustLevel?: MemoryTrustLevel;
   /** Memory type used for direct source imports (defaults to `'source'`). */
   sourceType?: MemoryType;
+  /** Pin direct-imported memories for decay/TTL immunity. */
+  pinned?: boolean;
+  /** Mark direct-imported memories as verbatim immutable body (protected from Dream rewrites). */
+  verbatim?: boolean;
+  /** Enforce read-only external source sync (never mutate external Markdown files). */
+  readOnly?: boolean;
+  /** Glob patterns to exclude during directory sync (e.g. `INDEX.md`, `archive/**`). */
+  exclude?: string[];
+  /** Archive orphaned derived memories whose source files were deleted or excluded. */
+  pruneMissing?: boolean;
+  /** Skip 6000-char chunk splitting in `local-files` connector. */
+  noChunk?: boolean;
   /** Ignore stored sync cursor and fetch everything again. */
   fullSync?: boolean;
   /** Override distiller for this run. */
@@ -80,6 +134,22 @@ export interface IngestRunOptions extends ConnectorSyncOptions {
 
 const CONVERSATION_CONNECTORS = new Set(['antigravity', 'agent-jsonl']);
 const FAST_PATH_TYPE_SET = new Set<string>(FAST_PATH_MEMORY_TYPES);
+const REVIEW_HINT_LINE_RE = /^>\s*\*\*Review Hint\*\*.*$/gim;
+
+/**
+ * Compute a deterministic normalized body-only SHA-256 digest (ignoring titles
+ * and appended Review Hints) so Dream title rewrites NEVER cause verbatim re-ingestion.
+ */
+export function computeNormalizedDistillBodyHash(content: string): string {
+  const normalized = (content ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(REVIEW_HINT_LINE_RE, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sha256(normalized);
+}
 
 /**
  * Orchestrates `connector.fetch()` -> `distiller.distill()` (or direct source import)
@@ -123,6 +193,10 @@ export class IngestPipeline {
 
     const config = await this.vault.loadConfig();
     const defaultScope = options.scope?.trim() || config.defaultScope || 'global';
+    // @contract: src/types.ts
+    const customNoisePatterns = (
+      config.distiller as { customNoisePatterns?: string[] } | undefined
+    )?.customNoisePatterns;
     const autoApproveThreshold =
       typeof options.autoApproveConfidence === 'number' &&
       Number.isFinite(options.autoApproveConfidence)
@@ -132,11 +206,27 @@ export class IngestPipeline {
       ? undefined
       : (options.cursor ?? (await this.cursorStore.get(connector.name)));
 
-    const fetchResult = await connector.fetch({
+    const connectorExtraOptions: Record<string, unknown> = {
+      ...(options.options ?? {}),
+      ...(options.exclude ? { exclude: options.exclude } : {}),
+      ...(options.sourceType ? { sourceType: options.sourceType } : {}),
+      ...(options.pinned !== undefined ? { pinned: options.pinned } : {}),
+      ...(options.verbatim !== undefined ? { verbatim: options.verbatim } : {}),
+      ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
+      ...(options.pruneMissing !== undefined
+        ? { pruneMissing: options.pruneMissing }
+        : {}),
+      ...(options.noChunk !== undefined ? { noChunk: options.noChunk } : {}),
+    };
+
+    const fetchResult = (await connector.fetch({
       ...options,
       scope: options.scope,
       cursor: previousCursor,
-    });
+      ...(Object.keys(connectorExtraOptions).length > 0
+        ? { options: connectorExtraOptions }
+        : {}),
+    })) as ExtendedConnectorFetchResult;
 
     const result: IngestResult = {
       connector: connector.name,
@@ -150,7 +240,19 @@ export class IngestPipeline {
       memoryIds: [],
     };
 
-    if (fetchResult.documents.length === 0) {
+    const deletedExternalIds = collectDeletedIds(
+      fetchResult.deletedExternalIds,
+      fetchResult.nextCursor?.metadata?.deletedExternalIds
+    );
+    const deletedPaths = collectDeletedIds(
+      fetchResult.deletedPaths,
+      fetchResult.nextCursor?.metadata?.deletedPaths
+    );
+    const hasDeletionsToPrune =
+      options.pruneMissing === true &&
+      (deletedExternalIds.length > 0 || deletedPaths.length > 0);
+
+    if (fetchResult.documents.length === 0 && !hasDeletionsToPrune) {
       if (!options.dryRun && fetchResult.nextCursor) {
         await this.cursorStore.set(fetchResult.nextCursor);
       }
@@ -159,12 +261,34 @@ export class IngestPipeline {
 
     const existingEntries = await this.vault.list();
     const existingBySourceKey = new Map<string, MemoryEntry>();
+    // Body-only normalized SHA-256 index across ALL active, inbox, and archived memories
+    const existingBodyHashes = new Set<string>();
+
     for (const entry of existingEntries) {
+      if (
+        entry.status === 'active' ||
+        entry.status === 'inbox' ||
+        entry.status === 'archived'
+      ) {
+        const bodyHash = computeNormalizedDistillBodyHash(entry.content);
+        if (bodyHash) {
+          existingBodyHashes.add(bodyHash);
+        }
+      }
+
       if (entry.source && entry.status !== 'archived') {
         existingBySourceKey.set(
           `${entry.source.connector}::${entry.source.ref}`,
           entry
         );
+        // Also index by stored sourceRelPath (when present) as a migration fallback
+        const extEntry = entry as ExtendedMemoryEntry;
+        if (extEntry.sourceRelPath) {
+          const relKey = `${entry.source.connector}::markdown:${extEntry.sourceRelPath}`;
+          if (!existingBySourceKey.has(relKey)) {
+            existingBySourceKey.set(relKey, entry);
+          }
+        }
       }
     }
 
@@ -174,13 +298,15 @@ export class IngestPipeline {
     const activeDistiller =
       isZeroTokenModeEnabled() &&
       (rawDistiller instanceof LLMDistiller || rawDistiller.name === 'llm')
-        ? new HeuristicDistiller()
+        ? new HeuristicDistiller(
+            customNoisePatterns?.length ? { customNoisePatterns } : undefined
+          )
         : rawDistiller;
     const activeSimilarityFinder =
       options.similarityFinder ?? this.similarityFinder;
 
     for (const doc of fetchResult.documents) {
-      const docRef = doc.url ?? doc.path ?? doc.externalId;
+      const docRef = doc.externalId || doc.url || doc.path || 'unknown';
       try {
         const shouldDistill = resolveShouldDistill(
           doc,
@@ -189,13 +315,15 @@ export class IngestPipeline {
         );
 
         if (shouldDistill) {
-          const candidates = await activeDistiller.distill(doc, {
+          const distillContext: ExtendedDistillContext = {
             defaultScope,
             existingMemories: existingEntries,
             maxCandidates: options.maxCandidatesPerDoc ?? 10,
             minConfidence: options.minConfidence ?? 0.55,
             autoApproveThreshold,
-          });
+            ...(customNoisePatterns?.length ? { customNoisePatterns } : {}),
+          };
+          const candidates = await activeDistiller.distill(doc, distillContext);
 
           if (candidates.length === 0) {
             result.skipped += 1;
@@ -207,8 +335,10 @@ export class IngestPipeline {
               candidate,
               options,
               autoApproveThreshold,
+              customNoisePatterns,
               activeSimilarityFinder,
               seenFingerprints,
+              existingBodyHashes,
               result
             );
           }
@@ -231,6 +361,38 @@ export class IngestPipeline {
       }
     }
 
+    // Archive orphaned derived memories when `pruneMissing: true` and deletedExternalIds were reported
+    if (hasDeletionsToPrune) {
+      const archivedIds = new Set<string>();
+      const candidateKeys = Array.from(
+        new Set([...deletedExternalIds, ...deletedPaths])
+      );
+      for (const delId of candidateKeys) {
+        const key = `${connector.name}::${delId}`;
+        const orphan = existingBySourceKey.get(key);
+        if (!orphan || orphan.status === 'archived' || archivedIds.has(orphan.id)) {
+          continue;
+        }
+        archivedIds.add(orphan.id);
+        try {
+          if (!options.dryRun) {
+            const archived = await this.vault.update(orphan.id, {
+              status: 'archived',
+            });
+            await this.onMemoryUpserted?.(archived);
+            existingBySourceKey.delete(key);
+          }
+          result.updated += 1;
+          result.memoryIds.push(orphan.id);
+        } catch (err: unknown) {
+          result.errors.push({
+            ref: delId,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
     if (!options.dryRun && fetchResult.nextCursor) {
       await this.cursorStore.set(fetchResult.nextCursor);
     }
@@ -242,8 +404,10 @@ export class IngestPipeline {
     candidate: DistillCandidate,
     options: IngestRunOptions,
     autoApproveThreshold: number,
+    customNoisePatterns: readonly string[] | undefined,
     similarityFinder: SimilarityFinder | undefined,
     seenFingerprints: Set<string>,
+    existingBodyHashes: Set<string>,
     result: IngestResult
   ): Promise<void> {
     const safeTitle = redactSecrets(candidate.title);
@@ -251,6 +415,26 @@ export class IngestPipeline {
     const safeSummary = candidate.summary
       ? redactSecrets(candidate.summary)
       : undefined;
+
+    // Defense-in-depth: apply vault config customNoisePatterns even for custom distillers
+    if (
+      customNoisePatterns &&
+      customNoisePatterns.length > 0 &&
+      detectChatter(safeTitle, safeContent, safeSummary, {
+        customNoisePatterns,
+      }).isChatter
+    ) {
+      result.skipped += 1;
+      return;
+    }
+
+    // Body-only normalized SHA-256 dedup against ALL active/inbox/archived vault memories
+    // so Dream title rewrites NEVER cause verbatim re-ingestion.
+    const bodyHash = computeNormalizedDistillBodyHash(safeContent);
+    if (existingBodyHashes.has(bodyHash)) {
+      result.skipped += 1;
+      return;
+    }
 
     const fingerprint = normalizeFingerprint(safeTitle, safeContent);
     if (seenFingerprints.has(fingerprint)) {
@@ -314,13 +498,6 @@ export class IngestPipeline {
       textToInspect,
     });
 
-    // Fast/slow intake split:
-    // - Prompt injection ALWAYS downgrades to slow-path `inbox` + `untrusted`.
-    // - Explicit `targetStatus` is honored (when no injection signal).
-    // - Fast path: `candidate.verified === true` (or `options.fastPath` on `rule`/`preference`/`postmortem`
-    //   with confidence >= 0.75) goes straight to `active` when no conflict/untrusted signal.
-    // - `autoApprove` promotes high-confidence (>= autoApproveConfidence) candidates without conflicts.
-    // - Slow path (default for auto-extracted low-confidence candidates): `inbox` with automatic TTL expiry.
     let status: Extract<MemoryStatus, 'inbox' | 'active'> = 'inbox';
     if (hasInjectionSignal) {
       status = 'inbox';
@@ -344,6 +521,7 @@ export class IngestPipeline {
     }
 
     seenFingerprints.add(fingerprint);
+    existingBodyHashes.add(bodyHash);
 
     if (options.dryRun) {
       result.created += 1;
@@ -390,15 +568,50 @@ export class IngestPipeline {
   ): Promise<void> {
     const safeTitle = redactSecrets(doc.title);
     const safeContent = redactSecrets(doc.content);
-    const sourceRef = doc.url ?? doc.path ?? doc.externalId;
-    const sourceKey = `${doc.connector}::${sourceRef}`;
+    const meta = doc.metadata ?? {};
+
+    // Canonical path-independent source ref (externalId preferred, falling back to url/path)
+    const canonicalSourceRef =
+      doc.externalId?.trim() || doc.url || doc.path || 'unknown';
+    const canonicalSourceKey = `${doc.connector}::${canonicalSourceRef}`;
+
     const scope = doc.scope?.trim() || defaultScope;
-    const type: MemoryType = options.sourceType ?? 'source';
+    const type: MemoryType =
+      options.sourceType ??
+      (typeof meta.sourceType === 'string'
+        ? (meta.sourceType as MemoryType)
+        : undefined) ??
+      'source';
+    const pinned =
+      options.pinned === true || meta.pinned === true ? true : undefined;
+    const verbatim =
+      options.verbatim === true || meta.verbatim === true ? true : undefined;
+    const checksum = doc.contentHash || computeNormalizedBodyHash(safeContent);
+    const env =
+      typeof meta.env === 'string' && meta.env.trim()
+        ? meta.env.trim()
+        : undefined;
+    const symptom =
+      typeof meta.symptom === 'string' && meta.symptom.trim()
+        ? meta.symptom.trim().slice(0, 150)
+        : undefined;
+    const sourceRelPath =
+      typeof meta.relativePath === 'string' && meta.relativePath.trim()
+        ? meta.relativePath.trim()
+        : undefined;
+    const rawValidFrom =
+      typeof meta.validFrom === 'string'
+        ? meta.validFrom
+        : doc.createdAt;
+    const validFrom = isValidIsoTimestamp(rawValidFrom)
+      ? rawValidFrom.trim()
+      : undefined;
+
     const hasInjectionSignal = containsPromptInjectionSignal(
       `${safeTitle}\n${safeContent}`
     );
-    // Direct source imports default to `active` (`sources/`) unless `targetStatus: 'inbox'`
-    // is explicitly requested OR a prompt-injection signal forces human review.
+    // Direct source imports default to `active` (`sources/` or `memories/` per type) unless
+    // `targetStatus: 'inbox'` is explicitly requested OR a prompt-injection signal forces human review.
     const status: Extract<MemoryStatus, 'inbox' | 'active'> = hasInjectionSignal
       ? 'inbox'
       : (options.targetStatus ?? 'active');
@@ -411,6 +624,8 @@ export class IngestPipeline {
         ].filter(Boolean)
       )
     );
+    const keywords = extractBilingualKeywords(safeTitle, safeContent, tags);
+    const anchors = extractHardAnchors(safeTitle, safeContent);
     const ingestedAt = new Date().toISOString();
     const trustLevel = resolveIngestTrustLevel({
       connectorName: doc.connector,
@@ -420,12 +635,51 @@ export class IngestPipeline {
       textToInspect: `${safeTitle}\n${safeContent}`,
     });
 
-    const existing = existingBySourceKey.get(sourceKey);
+    // Lookup existing memory by path-independent externalId first, then rename/migration fallback keys
+    const lookupRefs = [
+      canonicalSourceRef,
+      typeof meta.previousExternalId === 'string' ? meta.previousExternalId : undefined,
+      doc.path,
+      typeof meta.previousPath === 'string' ? meta.previousPath : undefined,
+      doc.url,
+    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+    let existing: MemoryEntry | undefined;
+    let matchedKey: string | undefined;
+    for (const ref of lookupRefs) {
+      const k = `${doc.connector}::${ref}`;
+      const hit = existingBySourceKey.get(k);
+      if (hit) {
+        existing = hit;
+        matchedKey = k;
+        break;
+      }
+    }
+
     if (existing) {
+      const extExisting = existing as ExtendedMemoryEntry;
+      const isRenamedOrMigrated =
+        existing.source?.ref !== canonicalSourceRef ||
+        Boolean(meta.renamedFrom) ||
+        (sourceRelPath !== undefined &&
+          extExisting.sourceRelPath !== undefined &&
+          extExisting.sourceRelPath !== sourceRelPath);
+      const isMetadataChanged =
+        existing.type !== type ||
+        existing.trustLevel !== trustLevel ||
+        (pinned === true && existing.pinned !== true) ||
+        (verbatim === true && extExisting.verbatim !== true) ||
+        (env !== undefined && extExisting.env !== env) ||
+        (symptom !== undefined && extExisting.symptom !== symptom) ||
+        (checksum !== undefined &&
+          extExisting.checksum !== undefined &&
+          extExisting.checksum !== checksum);
+
       if (
         existing.content.trim() === safeContent.trim() &&
         existing.title.trim() === safeTitle.trim() &&
-        existing.trustLevel === trustLevel
+        !isRenamedOrMigrated &&
+        !isMetadataChanged
       ) {
         result.skipped += 1;
         return;
@@ -436,12 +690,23 @@ export class IngestPipeline {
         return;
       }
 
-      const updated = await this.vault.update(existing.id, {
+      // @contract: src/types.ts
+      const updatePayload: ExtendedUpdateMemoryInput = {
         title: safeTitle,
         content: safeContent,
+        type,
         tags,
+        keywords,
+        anchors,
         scope,
         trustLevel,
+        ...(pinned !== undefined ? { pinned } : {}),
+        ...(verbatim !== undefined ? { verbatim } : {}),
+        ...(checksum ? { checksum } : {}),
+        ...(env ? { env } : {}),
+        ...(symptom ? { symptom } : {}),
+        ...(sourceRelPath ? { sourceRelPath } : {}),
+        ...(validFrom ? { validFrom } : {}),
         ...(hasInjectionSignal
           ? {
               status: 'inbox',
@@ -452,13 +717,21 @@ export class IngestPipeline {
           : {}),
         source: {
           connector: doc.connector,
-          ref: sourceRef,
+          ref: canonicalSourceRef,
           title: safeTitle,
           ingestedAt,
         },
-      });
+      };
+
+      const updated = await this.vault.update(
+        existing.id,
+        updatePayload as UpdateMemoryInput
+      );
       await this.onMemoryUpserted?.(updated);
-      existingBySourceKey.set(sourceKey, updated);
+      if (matchedKey && matchedKey !== canonicalSourceKey) {
+        existingBySourceKey.delete(matchedKey);
+      }
+      existingBySourceKey.set(canonicalSourceKey, updated);
       result.updated += 1;
       result.memoryIds.push(updated.id);
       return;
@@ -489,12 +762,22 @@ export class IngestPipeline {
       return;
     }
 
-    const created = await this.vault.create({
+    // @contract: src/types.ts
+    const createPayload: ExtendedCreateMemoryInput = {
       title: safeTitle,
       content: safeContent,
       type,
       scope,
       tags,
+      ...(keywords.length > 0 ? { keywords } : {}),
+      ...(anchors.length > 0 ? { anchors } : {}),
+      ...(pinned !== undefined ? { pinned } : {}),
+      ...(verbatim !== undefined ? { verbatim } : {}),
+      ...(checksum ? { checksum } : {}),
+      ...(env ? { env } : {}),
+      ...(symptom ? { symptom } : {}),
+      ...(sourceRelPath ? { sourceRelPath } : {}),
+      ...(validFrom ? { validFrom } : {}),
       status,
       confidence: 1,
       trustLevel,
@@ -507,13 +790,15 @@ export class IngestPipeline {
         : {}),
       source: {
         connector: doc.connector,
-        ref: sourceRef,
+        ref: canonicalSourceRef,
         title: safeTitle,
         ingestedAt,
       },
-    });
+    };
+
+    const created = await this.vault.create(createPayload as CreateMemoryInput);
     await this.onMemoryUpserted?.(created);
-    existingBySourceKey.set(sourceKey, created);
+    existingBySourceKey.set(canonicalSourceKey, created);
     result.created += 1;
     if (status === 'inbox') {
       result.inboxCreated += 1;
@@ -587,6 +872,21 @@ export function resolveIngestTrustLevel(params: {
     return 'untrusted';
   }
   return 'untrusted';
+}
+
+function collectDeletedIds(...sources: unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const src of sources) {
+    if (!Array.isArray(src)) continue;
+    for (const item of src) {
+      if (typeof item === 'string' && item.trim() && !seen.has(item.trim())) {
+        seen.add(item.trim());
+        out.push(item.trim());
+      }
+    }
+  }
+  return out;
 }
 
 function resolveShouldDistill(

@@ -167,6 +167,17 @@ export class AntigravityConnector implements Connector {
         maxTurnChars: this.maxTurnChars,
       });
 
+      const firstParsedUserText = parsed.turns.find((t) => t.role === 'user')?.text;
+      if (isSubagentOrSwarmSession(rawText, firstParsedUserText)) {
+        // Watermark skipped subagent/swarm transcripts so future incremental runs skip in O(1)
+        nextFiles[filePath] = {
+          mtimeMs: stat.mtimeMs,
+          size: stat.size,
+          contentHash,
+        };
+        continue;
+      }
+
       if (parsed.turns.length === 0) {
         // Only record watermark if the file is genuinely empty; avoid locking out
         // non-empty transcripts whose format wasn't recognized or only had tool calls so far
@@ -259,4 +270,156 @@ function inferScopeFromCwd(cwd?: string): string | undefined {
     return undefined;
   }
   return `project:${projectName.replace(/[^a-z0-9._-]+/g, '-')}`;
+}
+
+const SUBAGENT_FIRST_TURN_PREFIX_PATTERNS: RegExp[] = [
+  /^\s*<SYSTEM_MESSAGE>/i,
+  /^\s*The following is a <SYSTEM_MESSAGE>/i,
+  /^\s*You have just started\b/i,
+  /^\s*You are the\s+/i,
+  /^\s*You are this swarm['’]s\b/i,
+  /^\s*You are\s+`?[a-z0-9_-]{2,32}`?,?\s*(?:one agent in a swarm|implementing|reviewing|verifying|auditing|handling|responsible)/i,
+  /^\s*You are (?:a|an)\s+[a-z0-9 _-]{2,40}(?:subagent|worker|auditor|reviewer|verifier|analyst|agent)\b/i,
+  /^\s*你是严格的工程复盘分析师/,
+  /^\s*你是(?:本|该)?(?:swarm|子代理|审查|审计|验证|复盘)/i,
+];
+
+const SWARM_BRIEF_ANYWHERE_PATTERNS: RegExp[] = [
+  /recorded on the board as #\d+\s+for\s+@/i,
+  /\bstrict workspace\s*&\s*file ownership\b/i,
+  /\bfile ownership\s*\(strict\b/i,
+  /\bdo not touch\b[\s\S]{0,120}\b(?:you own|files you own)\b/i,
+  /<swarm_worker>/i,
+  /\bpost\s+`?@coordinator\s+\[done\]/i,
+];
+
+function extractRawFirstUserInputText(rawJsonl: string): string | undefined {
+  const lines = rawJsonl.replace(/\r\n/g, '\n').split('\n');
+  let inspected = 0;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    inspected += 1;
+    if (inspected > 40) break;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      continue;
+    }
+    const rec = parsed as Record<string, unknown>;
+    const eventType =
+      typeof rec.type === 'string' ? rec.type.trim().toLowerCase() : '';
+    const source =
+      typeof rec.source === 'string' ? rec.source.trim().toLowerCase() : '';
+    const nested =
+      rec.message && typeof rec.message === 'object' && !Array.isArray(rec.message)
+        ? (rec.message as Record<string, unknown>)
+        : rec.payload && typeof rec.payload === 'object' && !Array.isArray(rec.payload)
+          ? (rec.payload as Record<string, unknown>)
+          : undefined;
+    const roleRaw =
+      typeof rec.role === 'string'
+        ? rec.role.trim().toLowerCase()
+        : typeof nested?.role === 'string'
+          ? nested.role.trim().toLowerCase()
+          : '';
+
+    const isUserRecord =
+      eventType === 'user_input' ||
+      source === 'user_explicit' ||
+      roleRaw === 'user' ||
+      roleRaw === 'human';
+    if (!isUserRecord) continue;
+
+    const rawContent =
+      nested?.content ??
+      nested?.parts ??
+      nested?.text ??
+      rec.content ??
+      rec.parts ??
+      rec.text ??
+      rec.message;
+
+    if (typeof rawContent === 'string' && rawContent.trim()) {
+      return rawContent.trim();
+    }
+    if (Array.isArray(rawContent)) {
+      const joined = rawContent
+        .map((p) => {
+          if (typeof p === 'string') return p;
+          if (p && typeof p === 'object') {
+            const pr = p as Record<string, unknown>;
+            if (typeof pr.text === 'string') return pr.text;
+            if (typeof pr.content === 'string') return pr.content;
+          }
+          return '';
+        })
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+      if (joined) return joined;
+    }
+  }
+  return undefined;
+}
+
+function matchesSubagentText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (SUBAGENT_FIRST_TURN_PREFIX_PATTERNS.some((re) => re.test(trimmed))) {
+    return true;
+  }
+  if (SWARM_BRIEF_ANYWHERE_PATTERNS.some((re) => re.test(trimmed))) {
+    return true;
+  }
+  // Unwrap `[Message] ... content=...` envelopes inside <SYSTEM_MESSAGE>
+  const msgContentMatch = trimmed.match(/\[Message\][^\n]*\bcontent=([\s\S]+)/i);
+  if (msgContentMatch?.[1]) {
+    const inner = msgContentMatch[1].trim();
+    if (
+      SUBAGENT_FIRST_TURN_PREFIX_PATTERNS.some((re) => re.test(inner)) ||
+      SWARM_BRIEF_ANYWHERE_PATTERNS.some((re) => re.test(inner))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detect Antigravity subagent or swarm worker transcripts so they are skipped
+ * during conversation ingestion instead of flooding the vault with worker briefs.
+ */
+export function isSubagentOrSwarmSession(
+  rawText: string,
+  firstParsedUserText?: string
+): boolean {
+  const rawFirstUser = extractRawFirstUserInputText(rawText);
+  if (rawFirstUser) {
+    // If raw first USER_INPUT contains <USER_REQUEST>, inspect its inner prompt
+    const userReqMatch = rawFirstUser.match(
+      /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i
+    );
+    if (userReqMatch?.[1]) {
+      if (matchesSubagentText(userReqMatch[1])) {
+        return true;
+      }
+    } else {
+      // No <USER_REQUEST>: check raw text directly (catches <SYSTEM_MESSAGE>-only worker starts)
+      if (matchesSubagentText(rawFirstUser)) {
+        return true;
+      }
+    }
+  }
+
+  if (firstParsedUserText && matchesSubagentText(firstParsedUserText)) {
+    return true;
+  }
+
+  return false;
 }
