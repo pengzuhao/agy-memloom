@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a bug in MemLoom (CLI, MCP server, Web UI, connectors, or search/dream engine)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      options:
+        - CLI (memloom)
+        - MCP Server / Antigravity Plugin
+        - Local Web UI & REST API
+        - Hybrid Search / Embeddings / Prefetch
+        - Dream & Wiki / Observational Memory
+        - Connectors / Importers
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `memloom ...`
+        2. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version (`node -v`), and MemLoom version/commit.
+      placeholder: "macOS 15, Node v22.x, memloom 0.8.0"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Error Output
+      description: Redact any private paths, vault contents, or API keys before pasting.
+      render: text

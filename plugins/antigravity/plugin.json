@@ -1,0 +1,13 @@
+{
+  "name": "memloom",
+  "displayName": "MemLoom",
+  "version": "0.8.0",
+  "description": "Local-first Markdown personal knowledge base & AI Agent memory engine with a built-in Antigravity Sidebar & Side Pane UI panel, hybrid search, AutoDream consolidation, Wiki compilation, and MINJA-safe recall.",
+  "logo": "assets/logo.svg",
+  "author": "MemLoom Contributors",
+  "suggestedPrompts": [
+    "Open MemLoom so I can browse, search, and manage my personal knowledge base.",
+    "Review my MemLoom inbox candidates, check for duplicates or conflicts, and help me triage them.",
+    "Run a MemLoom AutoDream dry-run to preview date normalization, duplicates, and inspect MEMORY.md."
+  ]
+}

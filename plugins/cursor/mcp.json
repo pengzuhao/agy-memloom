@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "memloom": {
+      "command": "memloom",
+      "args": ["mcp"],
+      "env": {}
+    }
+  }
+}

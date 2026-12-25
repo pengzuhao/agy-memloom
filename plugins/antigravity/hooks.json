@@ -1,0 +1,32 @@
+{
+  "memloom-session-start": {
+    "enabled": false,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/session-start.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "memloom-turn-prefetch": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/turn-prefetch.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "memloom-auto-capture": {
+    "enabled": false,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/session-capture.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

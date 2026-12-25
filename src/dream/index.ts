@@ -1,0 +1,105 @@
+export {
+  AGENT_BACKOFF_SCHEDULE_HOURS,
+  DEFAULT_INBOX_MAX_AGE_DAYS,
+  DEFAULT_MAX_BATCH_SIZE,
+  DEFAULT_MAX_DREAM_HISTORY,
+  DEFAULT_MIN_DAYS_SINCE_LAST,
+  DEFAULT_MIN_HOURS_SINCE_LAST,
+  DEFAULT_MIN_INBOX_OR_DIRTY_ITEMS,
+  DEFAULT_MIN_MEMORY_CHANGES_SINCE_LAST,
+  DEFAULT_MIN_QUESTIONS_SINCE_LAST,
+  DEFAULT_MIN_SESSIONS_SINCE_LAST,
+  appendDreamHistory,
+  applyAgentDreamSuccess,
+  buildDreamCircuitStatus,
+  computeAgentBackoffMs,
+  countRunsInLast7Days,
+  createEmptyDreamState,
+  evaluateDreamGate,
+  getDreamCircuitStatus,
+  incrementDreamMemoryChangeCount,
+  incrementDreamQuestionCount,
+  incrementDreamSessionCount,
+  loadDreamHistory,
+  loadDreamState,
+  pruneAgentRunTimestamps,
+  recordAgentDreamFailure,
+  resetDreamCircuit,
+  saveDreamState,
+  type DreamGateEvaluation,
+} from './state.js';
+
+export {
+  hasUnnormalizedRelativeDates,
+  normalizeRelativeDates,
+  type DateNormalizationReplacement,
+  type DateNormalizationResult,
+} from './date-normalizer.js';
+
+export {
+  DEFAULT_MAX_INDEX_BYTES,
+  DEFAULT_MAX_INDEX_LINES,
+  buildMemoryMd,
+  compileWikiPages,
+  extractMemoryMdIds,
+  mergeAnchors,
+  scopeToWikiSlug,
+  type CompiledWikiPage,
+  type MemoryMdBuildResult,
+} from './wiki-compiler.js';
+
+export {
+  cleanupDreamSnapshot,
+  commitDreamChangesIfGitRepo,
+  createPreDreamSnapshot,
+  isVaultGitRepo,
+  restoreDreamSnapshot,
+  validatePostDreamVault,
+  validateRawMemoryFrontmatter,
+  type DreamSnapshot,
+  type GitCommitDreamStats,
+  type ValidatePostDreamOptions,
+} from './safety.js';
+
+export {
+  DreamEngine,
+  runDream,
+  type DreamEngineOptions,
+  type WikiPagePreview,
+} from './consolidator.js';
+
+export {
+  DEFAULT_MAX_DREAM_AUDIT_RUNS,
+  assertValidDreamRunId,
+  captureDreamAuditSnapshot,
+  getDreamAuditRunDetail,
+  listDreamAuditRunIds,
+  loadDreamAuditRun,
+  mergeDreamAuditSnapshot,
+  pruneDreamAuditRuns,
+  resolveDreamAuditRunPath,
+  resolveDreamRunsDir,
+  sanitizeDreamAuditChange,
+  sanitizeDreamAuditRunDetail,
+  sanitizeDreamAuditSnapshot,
+  saveDreamAuditRun,
+  synthesizeFallbackAuditDetail,
+  updateDreamAuditChange,
+} from './audit.js';
+
+export {
+  DEFAULT_HELIUM_LOCK_TTL_MS,
+  DEFAULT_RULE_LOCK_TTL_MS,
+  acquireDreamLock,
+  getActiveDreamLock,
+  inspectDreamLock,
+  isDreamLockStale,
+  isProcessAlive,
+  reclaimExpiredAgentLock,
+  releaseDreamLock,
+  renewDreamLock,
+  resolveDreamLockPath,
+  type AcquireDreamLockOptions,
+  type ReleaseDreamLockOptions,
+  type RenewDreamLockOptions,
+} from './lock.js';
