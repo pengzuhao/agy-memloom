@@ -338,7 +338,7 @@ export async function createMemory(
   const anchors =
     input.anchors !== undefined
       ? normalizeAnchors(input.anchors)
-      : extractHardAnchors(title, normalizedContent);
+      : extractHardAnchors(title, normalizedContent, { type });
 
   let needsReview = input.needsReview === true;
   let reviewReason = input.reviewReason?.trim() || undefined;

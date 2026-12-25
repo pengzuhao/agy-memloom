@@ -35,7 +35,6 @@ import {
   syncMemoryGraphRows,
   type EntityKind,
   type EntityRecord,
-  type MemoryContextualContractFields,
   type MemoryEdgeRecord,
   type MemoryEdgeRelation,
   type MemoryMetaRow,
@@ -51,7 +50,6 @@ export {
   readContextualFields,
   type EntityKind,
   type EntityRecord,
-  type MemoryContextualContractFields,
   type MemoryEdgeRecord,
   type MemoryEdgeRelation,
   type MemoryMetaRow,
@@ -2878,7 +2876,6 @@ function rowToMemoryMeta(row: SqliteRow): MemoryMetaRow {
 
   if (keywords.length > 0) meta.keywords = keywords;
   if (anchors.length > 0) meta.anchors = anchors;
-  // @contract: src/types.ts
   if (typeof row.env === 'string' && row.env.trim().length > 0) {
     meta.env = row.env;
   }

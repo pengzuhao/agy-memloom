@@ -1746,8 +1746,8 @@ describe('SqliteIndexStore — Stale Lock Auto-Recovery & Live Lock Safety', () 
     const lockDir = `${dbPath}.lock`;
     const ownerFile = `${dbPath}.lock.owner`;
 
-    // First create a valid DB so we verify existing data survives recovery
-    const initial = new SqliteIndexStore(dbPath);
+    // First create a valid DB (WASM driver uses <dbPath>.lock directory locking)
+    const initial = new SqliteIndexStore(dbPath, { driver: 'wasm' });
     initial.open();
     initial.upsertRow({
       entry: makeEntry({
@@ -1770,7 +1770,7 @@ describe('SqliteIndexStore — Stale Lock Auto-Recovery & Live Lock Safety', () 
       'utf8'
     );
 
-    const recovered = new SqliteIndexStore(dbPath);
+    const recovered = new SqliteIndexStore(dbPath, { driver: 'wasm' });
     try {
       recovered.open();
       expect(recovered.isOpen).toBe(true);
@@ -1816,7 +1816,7 @@ describe('SqliteIndexStore — Stale Lock Auto-Recovery & Live Lock Safety', () 
     const staleDate = new Date(Date.now() - 5_000);
     fs.utimesSync(lockDir, staleDate, staleDate);
 
-    const store = new SqliteIndexStore(dbPath);
+    const store = new SqliteIndexStore(dbPath, { driver: 'wasm' });
     try {
       store.open();
       expect(store.isOpen).toBe(true);
@@ -1851,7 +1851,7 @@ describe('SqliteIndexStore — Stale Lock Auto-Recovery & Live Lock Safety', () 
       'utf8'
     );
 
-    const store = new SqliteIndexStore(dbPath);
+    const store = new SqliteIndexStore(dbPath, { driver: 'wasm' });
     expect(() => store.open()).toThrow(
       new RegExp(`locked by active process PID ${process.pid}`)
     );

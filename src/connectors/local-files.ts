@@ -36,7 +36,6 @@ export interface LocalFilesConnectorConfig {
   exclude?: string[];
 }
 
-// @contract: src/types.ts
 export interface LocalFilesSyncOptions extends ConnectorSyncOptions {
   /** Skip 6000-char chunk splitting when importing long local files. */
   noChunk?: boolean;
@@ -54,7 +53,6 @@ export interface LocalFilesSyncOptions extends ConnectorSyncOptions {
   pruneMissing?: boolean;
 }
 
-// @contract: src/types.ts
 export interface LocalFilesFetchResult {
   documents: RawDocument[];
   nextCursor?: SyncCursor;

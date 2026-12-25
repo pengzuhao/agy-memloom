@@ -17,6 +17,7 @@ import {
   type FileWatermark,
 } from './fs-utils.js';
 import { redactSecretsWithReport } from './redact.js';
+import { computeNormalizedBodySha256 } from '../vault/quality.js';
 
 const DEFAULT_EXCLUDED_DIRS = new Set([
   '.obsidian',
@@ -36,7 +37,6 @@ export interface MarkdownDirConnectorConfig {
   redact?: boolean;
 }
 
-// @contract: src/types.ts
 export interface MarkdownDirSyncOptions extends ConnectorSyncOptions {
   /** Glob patterns to exclude (e.g. `INDEX.md`, `archive/**`, `personal/**`, `projects/**`). */
   exclude?: string[];
@@ -52,7 +52,6 @@ export interface MarkdownDirSyncOptions extends ConnectorSyncOptions {
   pruneMissing?: boolean;
 }
 
-// @contract: src/types.ts
 export interface MarkdownDirFetchResult {
   documents: RawDocument[];
   nextCursor?: SyncCursor;
@@ -68,11 +67,7 @@ interface MarkdownFileWatermark extends FileWatermark {
 
 /** Compute deterministic SHA-256 over a normalized Markdown body. */
 export function computeNormalizedBodyHash(body: string): string {
-  const normalized = (body ?? '')
-    .replace(/^\uFEFF/, '')
-    .replace(/\r\n/g, '\n')
-    .trim();
-  return sha256(normalized);
+  return computeNormalizedBodySha256(body);
 }
 
 /**

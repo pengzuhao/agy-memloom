@@ -43,7 +43,8 @@ export function isImmutableBodyMemory(
  * - Trims leading/trailing whitespace
  */
 export function computeNormalizedBodySha256(content: string): string {
-  const normalized = content
+  const normalized = (content ?? '')
+    .replace(/^\uFEFF/, '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')

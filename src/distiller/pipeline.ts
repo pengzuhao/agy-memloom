@@ -26,7 +26,7 @@ import { isValidIsoTimestamp } from '../vault/markdown.js';
 import { Vault } from '../vault/vault.js';
 import { CursorStore } from '../connectors/cursor-store.js';
 import { sha256 } from '../connectors/fs-utils.js';
-import { computeNormalizedBodyHash } from '../connectors/markdown-dir.js';
+import { computeNormalizedBodySha256 } from '../vault/quality.js';
 import { redactSecrets } from '../connectors/redact.js';
 import {
   ConnectorRegistry,
@@ -36,37 +36,6 @@ import { HeuristicDistiller, detectChatter } from './heuristic.js';
 import { LLMDistiller } from './llm.js';
 
 export type IngestMode = 'auto' | 'distill' | 'source';
-
-// @contract: src/types.ts
-interface DualSurfaceMemoryFields {
-  verbatim?: boolean;
-  checksum?: string;
-  env?: string;
-  symptom?: string;
-  sourceRelPath?: string;
-}
-
-// @contract: src/types.ts
-type ExtendedCreateMemoryInput = CreateMemoryInput & DualSurfaceMemoryFields;
-
-// @contract: src/types.ts
-type ExtendedUpdateMemoryInput = UpdateMemoryInput & DualSurfaceMemoryFields;
-
-// @contract: src/types.ts
-type ExtendedMemoryEntry = MemoryEntry & DualSurfaceMemoryFields;
-
-// @contract: src/types.ts
-type ExtendedDistillContext = DistillContext & {
-  customNoisePatterns?: readonly string[];
-};
-
-// @contract: src/types.ts
-interface ExtendedConnectorFetchResult {
-  documents: RawDocument[];
-  nextCursor?: SyncCursor;
-  deletedExternalIds?: string[];
-  deletedPaths?: string[];
-}
 
 export interface IngestPipelineOptions {
   /** Vault instance or root vault directory path. */
@@ -193,10 +162,7 @@ export class IngestPipeline {
 
     const config = await this.vault.loadConfig();
     const defaultScope = options.scope?.trim() || config.defaultScope || 'global';
-    // @contract: src/types.ts
-    const customNoisePatterns = (
-      config.distiller as { customNoisePatterns?: string[] } | undefined
-    )?.customNoisePatterns;
+    const customNoisePatterns = config.distiller?.customNoisePatterns;
     const autoApproveThreshold =
       typeof options.autoApproveConfidence === 'number' &&
       Number.isFinite(options.autoApproveConfidence)
@@ -219,14 +185,14 @@ export class IngestPipeline {
       ...(options.noChunk !== undefined ? { noChunk: options.noChunk } : {}),
     };
 
-    const fetchResult = (await connector.fetch({
+    const fetchResult = await connector.fetch({
       ...options,
       scope: options.scope,
       cursor: previousCursor,
       ...(Object.keys(connectorExtraOptions).length > 0
         ? { options: connectorExtraOptions }
         : {}),
-    })) as ExtendedConnectorFetchResult;
+    });
 
     const result: IngestResult = {
       connector: connector.name,
@@ -282,9 +248,8 @@ export class IngestPipeline {
           entry
         );
         // Also index by stored sourceRelPath (when present) as a migration fallback
-        const extEntry = entry as ExtendedMemoryEntry;
-        if (extEntry.sourceRelPath) {
-          const relKey = `${entry.source.connector}::markdown:${extEntry.sourceRelPath}`;
+        if (entry.sourceRelPath) {
+          const relKey = `${entry.source.connector}::markdown:${entry.sourceRelPath}`;
           if (!existingBySourceKey.has(relKey)) {
             existingBySourceKey.set(relKey, entry);
           }
@@ -315,7 +280,7 @@ export class IngestPipeline {
         );
 
         if (shouldDistill) {
-          const distillContext: ExtendedDistillContext = {
+          const distillContext: DistillContext = {
             defaultScope,
             existingMemories: existingEntries,
             maxCandidates: options.maxCandidatesPerDoc ?? 10,
@@ -586,7 +551,7 @@ export class IngestPipeline {
       options.pinned === true || meta.pinned === true ? true : undefined;
     const verbatim =
       options.verbatim === true || meta.verbatim === true ? true : undefined;
-    const checksum = doc.contentHash || computeNormalizedBodyHash(safeContent);
+    const checksum = doc.contentHash || computeNormalizedBodySha256(safeContent);
     const env =
       typeof meta.env === 'string' && meta.env.trim()
         ? meta.env.trim()
@@ -625,7 +590,7 @@ export class IngestPipeline {
       )
     );
     const keywords = extractBilingualKeywords(safeTitle, safeContent, tags);
-    const anchors = extractHardAnchors(safeTitle, safeContent);
+    const anchors = extractHardAnchors(safeTitle, safeContent, { type });
     const ingestedAt = new Date().toISOString();
     const trustLevel = resolveIngestTrustLevel({
       connectorName: doc.connector,
@@ -657,23 +622,22 @@ export class IngestPipeline {
     }
 
     if (existing) {
-      const extExisting = existing as ExtendedMemoryEntry;
       const isRenamedOrMigrated =
         existing.source?.ref !== canonicalSourceRef ||
         Boolean(meta.renamedFrom) ||
         (sourceRelPath !== undefined &&
-          extExisting.sourceRelPath !== undefined &&
-          extExisting.sourceRelPath !== sourceRelPath);
+          existing.sourceRelPath !== undefined &&
+          existing.sourceRelPath !== sourceRelPath);
       const isMetadataChanged =
         existing.type !== type ||
         existing.trustLevel !== trustLevel ||
         (pinned === true && existing.pinned !== true) ||
-        (verbatim === true && extExisting.verbatim !== true) ||
-        (env !== undefined && extExisting.env !== env) ||
-        (symptom !== undefined && extExisting.symptom !== symptom) ||
+        (verbatim === true && existing.verbatim !== true) ||
+        (env !== undefined && existing.env !== env) ||
+        (symptom !== undefined && existing.symptom !== symptom) ||
         (checksum !== undefined &&
-          extExisting.checksum !== undefined &&
-          extExisting.checksum !== checksum);
+          existing.checksum !== undefined &&
+          existing.checksum !== checksum);
 
       if (
         existing.content.trim() === safeContent.trim() &&
@@ -690,8 +654,7 @@ export class IngestPipeline {
         return;
       }
 
-      // @contract: src/types.ts
-      const updatePayload: ExtendedUpdateMemoryInput = {
+      const updatePayload: UpdateMemoryInput = {
         title: safeTitle,
         content: safeContent,
         type,
@@ -723,10 +686,7 @@ export class IngestPipeline {
         },
       };
 
-      const updated = await this.vault.update(
-        existing.id,
-        updatePayload as UpdateMemoryInput
-      );
+      const updated = await this.vault.update(existing.id, updatePayload);
       await this.onMemoryUpserted?.(updated);
       if (matchedKey && matchedKey !== canonicalSourceKey) {
         existingBySourceKey.delete(matchedKey);
@@ -762,8 +722,7 @@ export class IngestPipeline {
       return;
     }
 
-    // @contract: src/types.ts
-    const createPayload: ExtendedCreateMemoryInput = {
+    const createPayload: CreateMemoryInput = {
       title: safeTitle,
       content: safeContent,
       type,
@@ -777,6 +736,7 @@ export class IngestPipeline {
       ...(env ? { env } : {}),
       ...(symptom ? { symptom } : {}),
       ...(sourceRelPath ? { sourceRelPath } : {}),
+      ...(doc.externalId ? { externalId: doc.externalId } : {}),
       ...(validFrom ? { validFrom } : {}),
       status,
       confidence: 1,
@@ -796,7 +756,7 @@ export class IngestPipeline {
       },
     };
 
-    const created = await this.vault.create(createPayload as CreateMemoryInput);
+    const created = await this.vault.create(createPayload);
     await this.onMemoryUpserted?.(created);
     existingBySourceKey.set(canonicalSourceKey, created);
     result.created += 1;

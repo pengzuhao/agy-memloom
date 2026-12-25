@@ -46,6 +46,7 @@ import {
   appendDreamHistory,
   assertValidDreamRunId,
   captureDreamAuditSnapshot,
+  compileOpsIndex,
   getActiveDreamLock,
   getDreamAuditRunDetail,
   getDreamCircuitStatus as loadDreamCircuitStatus,
@@ -83,6 +84,7 @@ import {
   FEATURE_SWITCH_NAMES,
   MEMORY_TYPES,
   UI_LANGUAGES,
+  type ApproveInboxOptions,
   type AutoDreamAgentConfig,
   type AutoDreamConfig,
   type AutoDreamRuleConfig,
@@ -145,6 +147,8 @@ import {
   Vault,
   assertSafeVaultTarget,
   atomicWriteFile,
+  computeNormalizedBodySha256,
+  isImmutableBodyMemory,
   parseMemoryMarkdown,
 } from './vault/index.js';
 
@@ -327,33 +331,9 @@ export interface SaveMemoryResult {
   mergedIntoId?: string;
 }
 
-// @contract: src/types.ts (optional fields added by vault-dream-dev)
-interface ContractMemoryEntryFields {
-  verbatim?: boolean;
-  checksum?: string;
-  env?: string;
-  symptom?: string;
-  sourceRelPath?: string;
-}
-
-// @contract: src/types.ts (ApproveInboxOptions added by vault-dream-dev)
-export interface ApproveInboxOptions {
-  batch?: boolean;
-  trustLevel?: MemoryTrustLevel;
-}
+export type { ApproveInboxOptions };
 
 const OPS_INDEX_MAX_BYTES = 40 * 1024;
-
-function computeNormalizedBodySha256(content: string): string {
-  const normalized = content
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
-}
 
 function tokenizeForDuplicateCheck(text: string): Set<string> {
   const normalized = text
@@ -389,12 +369,6 @@ function computeContentSimilarity(a: string, b: string): number {
   }
   const union = setA.size + setB.size - intersection;
   return union > 0 ? intersection / union : 0;
-}
-
-function escapePipeCell(text: string, maxChars: number): string {
-  const singleLine = text.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
-  if (singleLine.length <= maxChars) return singleLine;
-  return `${singleLine.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
 function trimMarkdownToMaxBytes(markdown: string, maxBytes: number): string {
@@ -824,11 +798,7 @@ export class MemLoomEngine {
   /** Return configured `distiller.customNoisePatterns` (if any). */
   getDistillerCustomNoisePatterns(): string[] {
     this.refreshConfigIfChangedSync();
-    // @contract: src/types.ts (distiller.customNoisePatterns)
-    const distillerCfg = this._config?.distiller as
-      | (VaultConfig['distiller'] & { customNoisePatterns?: unknown })
-      | undefined;
-    const patterns = distillerCfg?.customNoisePatterns;
+    const patterns = this._config?.distiller?.customNoisePatterns;
     return Array.isArray(patterns)
       ? patterns.filter(
           (p): p is string => typeof p === 'string' && p.trim().length > 0
@@ -1189,10 +1159,9 @@ export class MemLoomEngine {
       const activeEntries = await this.vault.list({ status: 'active' });
       for (const candidate of activeEntries) {
         if (sanitizedInput.id && candidate.id === sanitizedInput.id) continue;
-        const contractFields = candidate as MemoryEntry & ContractMemoryEntryFields;
         const candidateHash =
-          typeof contractFields.checksum === 'string' && contractFields.checksum.length === 64
-            ? contractFields.checksum
+          typeof candidate.checksum === 'string' && candidate.checksum.length === 64
+            ? candidate.checksum
             : computeNormalizedBodySha256(candidate.content);
         if (candidateHash === targetBodyHash) {
           duplicateEntry = candidate;
@@ -1241,12 +1210,7 @@ export class MemLoomEngine {
         }
 
         if (onDuplicate === 'merge') {
-          const dupContract = duplicateEntry as MemoryEntry & ContractMemoryEntryFields;
-          const isProtectedImmutable =
-            duplicateEntry.type === 'postmortem' ||
-            duplicateEntry.type === 'rule' ||
-            duplicateEntry.pinned === true ||
-            dupContract.verbatim === true;
+          const isProtectedImmutable = isImmutableBodyMemory(duplicateEntry);
           if (isProtectedImmutable) {
             return {
               entry: duplicateEntry,
@@ -1394,28 +1358,23 @@ export class MemLoomEngine {
     options?: ApproveInboxOptions
   ): Promise<MemoryEntry> {
     await this.ensureOpen();
-    // @contract: src/types.ts (ApproveInboxOptions { batch?: boolean; trustLevel?: MemoryTrustLevel })
     const isBatch = options?.batch === true;
     const resolvedTrustLevel: MemoryTrustLevel | undefined =
       options?.trustLevel ??
       overrides?.trustLevel ??
       (isBatch ? 'auto' : undefined);
-    const effectiveOverrides: Omit<UpdateMemoryInput, 'status'> | undefined =
-      resolvedTrustLevel !== undefined
-        ? { ...(overrides ?? {}), trustLevel: resolvedTrustLevel }
-        : overrides;
+    const mergedOptions: ApproveInboxOptions | undefined =
+      overrides || options || resolvedTrustLevel !== undefined
+        ? {
+            ...(overrides ?? {}),
+            ...(options ?? {}),
+            ...(resolvedTrustLevel !== undefined
+              ? { trustLevel: resolvedTrustLevel }
+              : {}),
+          }
+        : undefined;
 
-    const approveFn = this.vault.approve as (
-      id: string,
-      overrides?: Omit<UpdateMemoryInput, 'status'>,
-      options?: ApproveInboxOptions
-    ) => Promise<MemoryEntry>;
-    const entry = await approveFn.call(
-      this.vault,
-      id,
-      effectiveOverrides,
-      options
-    );
+    const entry = await this.vault.approve(id, mergedOptions);
     await this.index.upsertMemory(entry);
     this.refreshVaultDirSnapshot();
     await this.recordMemoryChangeSafe(1);
@@ -2320,54 +2279,7 @@ export class MemLoomEngine {
     }
 
     const entries = await this.listCuratedOpsMemories(200);
-    const header = [
-      '# MemLoom Ops Index',
-      '',
-      '> Verified `postmortem` & `rule` index (<= 40 KB). Fetch full verbatim entry via `memory_get(id)` or `memloom://memory/{id}`.',
-      '',
-      '| ID | 症状/关键锚点 | 环境 | 路径 |',
-      '|---|---|---|---|',
-    ].join('\n');
-
-    if (entries.length === 0) {
-      return `${header}\n| — | No verified postmortem or rule entries yet. | — | — |\n`;
-    }
-
-    const lines = [header];
-    let usedBytes = Buffer.byteLength(`${header}\n`, 'utf8');
-    const truncNote = '\n<!-- truncated to <= 40 KB ops-index cap -->\n';
-    const truncBytes = Buffer.byteLength(truncNote, 'utf8');
-
-    for (const entry of entries) {
-      const contract = entry as MemoryEntry & ContractMemoryEntryFields;
-      const baseSymptom =
-        (typeof contract.symptom === 'string' && contract.symptom.trim()) ||
-        entry.summary?.trim() ||
-        entry.title;
-      const topAnchors = (entry.anchors ?? [])
-        .filter((a) => !baseSymptom.includes(a))
-        .slice(0, 3);
-      const combinedSymptom =
-        topAnchors.length > 0
-          ? `${baseSymptom} [${topAnchors.join(', ')}]`
-          : baseSymptom;
-      const envVal =
-        (typeof contract.env === 'string' && contract.env.trim()) ||
-        entry.scope ||
-        'global';
-      const relPath =
-        (typeof contract.sourceRelPath === 'string' && contract.sourceRelPath.trim()) ||
-        entry.filePath;
-      const row = `| \`${escapePipeCell(entry.id, 64)}\` | ${escapePipeCell(combinedSymptom, 150)} | ${escapePipeCell(envVal, 48)} | ${escapePipeCell(relPath, 96)} |`;
-      const rowBytes = Buffer.byteLength(`${row}\n`, 'utf8');
-      if (usedBytes + rowBytes + truncBytes > maxBytes) {
-        return `${lines.join('\n')}${truncNote}`;
-      }
-      lines.push(row);
-      usedBytes += rowBytes;
-    }
-
-    return `${lines.join('\n')}\n`;
+    return compileOpsIndex(entries, { maxBytes }).content;
   }
 
   /** Read `<vault>/MEMORY.md` if generated. */

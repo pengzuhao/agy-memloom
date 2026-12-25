@@ -92,7 +92,6 @@ export const SUPPORTED_METHODS = new Set<DaemonMethod>([
   'shutdown',
 ]);
 
-// @contract: src/types.ts (optional read-only external mounts in VaultConfig)
 interface ExternalMountConfigShape {
   externalMounts?: Array<string | { path?: string; dir?: string; readOnly?: boolean }>;
   readOnlyMounts?: Array<string | { path?: string; dir?: string }>;

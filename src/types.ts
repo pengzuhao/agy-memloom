@@ -600,7 +600,12 @@ export interface Connector {
   readonly description: string;
   fetch(
     options?: ConnectorSyncOptions
-  ): Promise<{ documents: RawDocument[]; nextCursor?: SyncCursor }>;
+  ): Promise<{
+    documents: RawDocument[];
+    nextCursor?: SyncCursor;
+    deletedExternalIds?: string[];
+    deletedPaths?: string[];
+  }>;
   validateConfig?(config: Record<string, unknown>): Promise<boolean> | boolean;
 }
 
@@ -647,6 +652,7 @@ export interface DistillContext {
   maxCandidates?: number;
   minConfidence?: number;
   autoApproveThreshold?: number;
+  customNoisePatterns?: readonly string[];
 }
 
 /** Pluggable distiller interface for turning raw documents into atomic memories. */
@@ -1668,7 +1674,14 @@ export interface VaultConfig {
     apiKeyEnv?: string;
     baseUrl?: string;
     autoApproveConfidence?: number;
+    customNoisePatterns?: string[];
   };
+  /** Optional read-only external directory mounts watched by the daemon. */
+  externalMounts?: Array<
+    string | { path?: string; dir?: string; readOnly?: boolean }
+  >;
+  readOnlyMounts?: Array<string | { path?: string; dir?: string }>;
+  watchMounts?: Array<string | { path?: string; dir?: string }>;
   /** Optional LLM configuration for Smart Inbox Triage scoring & reason tagging. */
   triageLlm?: TriageLlmConfig;
   /** Optional lifecycle hook behavior toggles. */

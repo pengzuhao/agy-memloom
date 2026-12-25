@@ -14,24 +14,17 @@ export const SCHEMA_VERSION = '5';
 export const FTS5_TOKENIZER_CLAUSE =
   `tokenize="unicode61 tokenchars '_-./:\\' remove_diacritics 2"`;
 
-// @contract: src/types.ts — optional env/symptom fields added by vault-dream-dev
-export interface MemoryContextualContractFields {
-  env?: string;
-  symptom?: string;
-}
-
-/** Read optional `env` / `symptom` metadata from a MemoryEntry via shared contract helper. */
+/** Read optional `env` / `symptom` metadata from a MemoryEntry. */
 export function readContextualFields(
   entry: MemoryEntry
-): MemoryContextualContractFields {
-  const ext = entry as MemoryEntry & MemoryContextualContractFields;
+): { env?: string; symptom?: string } {
   const env =
-    typeof ext.env === 'string' && ext.env.trim().length > 0
-      ? ext.env.trim()
+    typeof entry.env === 'string' && entry.env.trim().length > 0
+      ? entry.env.trim()
       : undefined;
   const symptom =
-    typeof ext.symptom === 'string' && ext.symptom.trim().length > 0
-      ? ext.symptom.trim()
+    typeof entry.symptom === 'string' && entry.symptom.trim().length > 0
+      ? entry.symptom.trim()
       : undefined;
   return { env, symptom };
 }
@@ -128,9 +121,7 @@ export interface MemoryMetaRow {
   tags: string[];
   keywords?: string[];
   anchors?: string[];
-  // @contract: src/types.ts
   env?: string;
-  // @contract: src/types.ts
   symptom?: string;
   pinned?: boolean;
   expiresAt?: string;
@@ -619,13 +610,11 @@ function rowToBasicEntry(row: SqliteRow): MemoryEntry {
   if (typeof row.last_accessed_at === 'string') {
     entry.lastAccessedAt = row.last_accessed_at;
   }
-  // @contract: src/types.ts
-  const ext = entry as MemoryEntry & MemoryContextualContractFields;
   if (typeof row.env === 'string' && row.env.trim().length > 0) {
-    ext.env = row.env;
+    entry.env = row.env;
   }
   if (typeof row.symptom === 'string' && row.symptom.trim().length > 0) {
-    ext.symptom = row.symptom;
+    entry.symptom = row.symptom;
   }
 
   return entry;

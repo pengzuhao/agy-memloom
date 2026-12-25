@@ -582,7 +582,7 @@ describe('SNR MCP & Daemon Upgrades (Deliverables 1-4)', () => {
       const engine = new MemLoomEngine({ vaultPath: vaultDir, idleCloseMs: 0 });
       await engine.init();
 
-      // Inject customNoisePatterns into config.json (// @contract: src/types.ts)
+      // Inject customNoisePatterns into config.json
       const cfgPath = engine.vault.paths.configFile;
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
       cfg.distiller = {

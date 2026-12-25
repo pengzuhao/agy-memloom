@@ -11,16 +11,6 @@ import {
   structuredJsonResult,
 } from './shared.js';
 
-// @contract: src/types.ts (IngestPipeline options added by ingest-sync-dev)
-type ExtendedIngestRunOptions = IngestRunOptions & {
-  sourceType?: string;
-  pinned?: boolean;
-  verbatim?: boolean;
-  exclude?: string[];
-  pruneMissing?: boolean;
-  noChunk?: boolean;
-};
-
 const memoryStatsOutputSchema = z
   .object({
     vaultDir: z.string(),
@@ -190,7 +180,7 @@ export function registerGovernanceTools(
           ...(args.noChunk !== undefined ? { noChunk: args.noChunk } : {}),
         };
 
-        const ingestOptions: ExtendedIngestRunOptions = {
+        const ingestOptions: IngestRunOptions = {
           paths: args.path ? [args.path] : undefined,
           url: args.url,
           options: Object.keys(connectorOpts).length > 0 ? connectorOpts : undefined,
@@ -206,10 +196,7 @@ export function registerGovernanceTools(
           ...(args.noChunk !== undefined ? { noChunk: args.noChunk } : {}),
         };
 
-        const result = await engine.ingest(
-          args.connector,
-          ingestOptions as IngestRunOptions // @contract: src/types.ts
-        );
+        const result = await engine.ingest(args.connector, ingestOptions);
         const sensitiveErr = result.errors.find((e) =>
           /blocked sensitive credential path/i.test(e.message)
         );
