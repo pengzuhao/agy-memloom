@@ -1,6 +1,10 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { isZeroTokenModeEnabled, resolveVaultPaths } from '../config.js';
+import {
+  isZeroTokenModeEnabled,
+  loadVaultConfig,
+  resolveVaultPaths,
+} from '../config.js';
 import { sha256 } from '../connectors/fs-utils.js';
 import { redactSecrets } from '../connectors/redact.js';
 import {
@@ -34,6 +38,8 @@ export interface InboxTriageInput {
   createdAt?: string;
   updatedAt?: string;
   source?: MemorySource;
+  /** Optional user-defined custom noise patterns from vault config. */
+  customNoisePatterns?: readonly string[];
 }
 
 export interface InboxTriageSimilarMatch {
@@ -56,6 +62,8 @@ export interface InboxTriageEvaluatorOptions {
   now?: () => Date;
   /** Maximum items sent per LLM batch request (default 8). */
   batchSize?: number;
+  /** Optional user-defined custom noise patterns (merged with vault config `distiller.customNoisePatterns`). */
+  customNoisePatterns?: readonly string[];
 }
 
 export interface EvaluateInboxBatchOptions {
@@ -65,6 +73,13 @@ export interface EvaluateInboxBatchOptions {
   useLlm?: boolean;
   /** Optional per-call triage LLM config override. */
   triageLlm?: TriageLlmConfig;
+  /** Optional per-call custom noise patterns override/addition. */
+  customNoisePatterns?: readonly string[];
+}
+
+export interface EvaluateInboxHeuristicOptions {
+  /** User-defined custom noise patterns from vault config `distiller.customNoisePatterns`. */
+  customNoisePatterns?: readonly string[];
 }
 
 export interface InboxTriageSummary {
@@ -137,7 +152,8 @@ interface TriageCacheFile {
 export function evaluateInboxItemHeuristic(
   item: InboxTriageInput,
   similar?: InboxTriageSimilarMatch | null,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  options?: EvaluateInboxHeuristicOptions
 ): InboxTriageEvaluation {
   const title = (item.title ?? '').trim();
   const content = (item.content ?? '').trim();
@@ -263,8 +279,19 @@ export function evaluateInboxItemHeuristic(
     addDiscard('small-talk', 72);
   }
 
-  // 3. Transient chatter / AI progress logs / table dumps
-  const chatter = detectChatter(title, contentCore, summary);
+  // 3. Transient chatter / AI progress logs / table dumps / custom noise patterns
+  const mergedCustomNoise = [
+    ...(item.customNoisePatterns ?? []),
+    ...(options?.customNoisePatterns ?? []),
+  ];
+  const chatter = detectChatter(
+    title,
+    contentCore,
+    summary,
+    mergedCustomNoise.length > 0
+      ? { customNoisePatterns: mergedCustomNoise }
+      : undefined
+  );
   if (chatter.isChatter) {
     discardScore += 76;
     addDiscard('transient-chatter', 76);
@@ -379,18 +406,22 @@ export function sortEvaluatedInbox<
  */
 export class InboxTriageEvaluator {
   readonly cacheFilePath: string;
+  private readonly vaultPath: string;
   private readonly triageLlm: TriageLlmConfig;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
   private readonly batchSize: number;
+  private readonly customNoisePatterns: readonly string[];
 
   constructor(options: InboxTriageEvaluatorOptions) {
+    this.vaultPath = options.vaultPath;
     const paths = resolveVaultPaths(options.vaultPath);
     this.cacheFilePath = path.join(paths.metaDir, 'triage-cache.json');
     this.triageLlm = options.triageLlm ?? { provider: 'auto' };
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.now = options.now ?? (() => new Date());
     this.batchSize = Math.max(1, Math.min(16, options.batchSize ?? 8));
+    this.customNoisePatterns = options.customNoisePatterns ?? [];
   }
 
   async evaluateBatch(
@@ -405,6 +436,29 @@ export class InboxTriageEvaluator {
     const activeLlmConfig: TriageLlmConfig = zeroTokenMode
       ? { provider: 'none' }
       : (options.triageLlm ?? this.triageLlm);
+
+    let configNoisePatterns: string[] = [];
+    try {
+      const vaultConfig = await loadVaultConfig(this.vaultPath);
+      configNoisePatterns = vaultConfig.distiller?.customNoisePatterns ?? [];
+    } catch {
+      // Non-fatal if vault config is absent
+    }
+    const effectiveNoisePatterns = Array.from(
+      new Set([
+        ...configNoisePatterns,
+        ...this.customNoisePatterns,
+        ...(options.customNoisePatterns ?? []),
+      ])
+    );
+    const heuristicOpts: EvaluateInboxHeuristicOptions | undefined =
+      effectiveNoisePatterns.length > 0
+        ? { customNoisePatterns: effectiveNoisePatterns }
+        : undefined;
+    const noiseCacheSuffix =
+      effectiveNoisePatterns.length > 0
+        ? `|np:${sha256(effectiveNoisePatterns.join('\n')).slice(0, 8)}`
+        : '';
 
     const evaluations = new Map<string, InboxTriageEvaluation>();
     if (batchItems.length === 0) {
@@ -459,7 +513,7 @@ export class InboxTriageEvaluator {
               continue;
             }
           }
-          const heurKey = `${baseFingerprint}|heuristic|v1`;
+          const heurKey = `${baseFingerprint}|heuristic|v1${noiseCacheSuffix}`;
           const cachedHeur = cache[heurKey];
           if (cachedHeur) {
             evaluations.set(entry.item.id, cachedHeur);
@@ -474,10 +528,11 @@ export class InboxTriageEvaluator {
         const evalResult = evaluateInboxItemHeuristic(
           entry.item,
           entry.similar,
-          nowMs
+          nowMs,
+          heuristicOpts
         );
         evaluations.set(entry.item.id, evalResult);
-        cache[`${baseFingerprint}|heuristic|v1`] = evalResult;
+        cache[`${baseFingerprint}|heuristic|v1${noiseCacheSuffix}`] = evalResult;
         cacheDirty = true;
       }
     }
@@ -490,7 +545,8 @@ export class InboxTriageEvaluator {
           resolvedTarget,
           chunk,
           this.fetchImpl,
-          nowMs
+          nowMs,
+          heuristicOpts
         );
 
         if (llmOut.error && !llmError) {
@@ -509,10 +565,11 @@ export class InboxTriageEvaluator {
             const fallback = evaluateInboxItemHeuristic(
               entry.item,
               entry.similar,
-              nowMs
+              nowMs,
+              heuristicOpts
             );
             evaluations.set(entry.item.id, fallback);
-            cache[`${baseFingerprint}|heuristic|v1`] = fallback;
+            cache[`${baseFingerprint}|heuristic|v1${noiseCacheSuffix}`] = fallback;
             cacheDirty = true;
           }
         }
@@ -753,7 +810,8 @@ async function callTriageLlmBatch(
   target: ResolvedLlmTarget,
   chunk: InboxTriageBatchItem[],
   fetchImpl: typeof fetch,
-  nowMs: number
+  nowMs: number,
+  heuristicOpts?: EvaluateInboxHeuristicOptions
 ): Promise<{ results: Map<string, InboxTriageEvaluation>; error?: string }> {
   const results = new Map<string, InboxTriageEvaluation>();
   const evaluatedAt = new Date(nowMs).toISOString();
@@ -863,7 +921,8 @@ async function callTriageLlmBatch(
       const heuristicBaseline = evaluateInboxItemHeuristic(
         matched.item,
         matched.similar,
-        nowMs
+        nowMs,
+        heuristicOpts
       );
       const sanitized = sanitizeLlmEvaluation(
         rec,

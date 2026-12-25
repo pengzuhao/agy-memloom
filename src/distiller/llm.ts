@@ -16,7 +16,11 @@ import {
   normalizeKeywords,
 } from '../vault/extract.js';
 import { isValidIsoTimestamp } from '../vault/markdown.js';
-import { HeuristicDistiller, inferCandidateScope } from './heuristic.js';
+import {
+  HeuristicDistiller,
+  detectChatter,
+  inferCandidateScope,
+} from './heuristic.js';
 
 export interface LLMDistillerConfig {
   /** OpenAI-compatible base URL (e.g. `https://api.openai.com/v1`, `http://127.0.0.1:11434/v1`). */
@@ -33,6 +37,8 @@ export interface LLMDistillerConfig {
   fallback?: Distiller;
   /** Custom fetch implementation for testing or proxying. */
   fetchImpl?: typeof fetch;
+  /** User-defined custom noise patterns from vault config `distiller.customNoisePatterns`. */
+  customNoisePatterns?: readonly string[];
 }
 
 const VALID_TYPE_SET = new Set<string>(MEMORY_TYPES);
@@ -84,6 +90,7 @@ export class LLMDistiller implements Distiller {
   private readonly timeoutMs: number;
   private readonly fallback: Distiller;
   private readonly fetchImpl: typeof fetch;
+  private readonly customNoisePatterns: string[];
 
   constructor(config: LLMDistillerConfig = {}) {
     this.baseUrl = (config.baseUrl ?? 'https://api.openai.com/v1').replace(
@@ -94,17 +101,37 @@ export class LLMDistiller implements Distiller {
     this.apiKey = config.apiKey;
     this.apiKeyEnv = config.apiKeyEnv ?? 'OPENAI_API_KEY';
     this.timeoutMs = config.timeoutMs ?? 30_000;
-    this.fallback = config.fallback ?? new HeuristicDistiller();
+    this.customNoisePatterns = Array.isArray(config.customNoisePatterns)
+      ? config.customNoisePatterns.filter(
+          (p): p is string => typeof p === 'string' && p.trim().length > 0
+        )
+      : [];
+    this.fallback =
+      config.fallback ??
+      new HeuristicDistiller(
+        this.customNoisePatterns.length > 0
+          ? { customNoisePatterns: this.customNoisePatterns }
+          : undefined
+      );
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
   }
 
   async distill(
     doc: RawDocument,
-    context?: DistillContext
+    context?: DistillContext & { customNoisePatterns?: readonly string[] }
   ): Promise<DistillCandidate[]> {
+    const effectiveNoisePatterns = [
+      ...this.customNoisePatterns,
+      ...(context?.customNoisePatterns ?? []),
+    ];
+    const fallbackContext =
+      effectiveNoisePatterns.length > 0
+        ? { ...context, customNoisePatterns: effectiveNoisePatterns }
+        : context;
+
     // Hard zero-token kill switch: never issue any LLM HTTP call when enabled.
     if (isZeroTokenModeEnabled()) {
-      return this.fallback.distill(doc, context);
+      return this.fallback.distill(doc, fallbackContext);
     }
 
     const resolvedKey =
@@ -112,11 +139,11 @@ export class LLMDistiller implements Distiller {
     const isLocalEndpoint = isLocalUrl(this.baseUrl);
 
     if (!resolvedKey && !isLocalEndpoint) {
-      return this.fallback.distill(doc, context);
+      return this.fallback.distill(doc, fallbackContext);
     }
 
     if (typeof this.fetchImpl !== 'function') {
-      return this.fallback.distill(doc, context);
+      return this.fallback.distill(doc, fallbackContext);
     }
 
     const scope = doc.scope?.trim() || context?.defaultScope?.trim() || 'global';
@@ -157,7 +184,7 @@ export class LLMDistiller implements Distiller {
       );
 
       if (!response.ok) {
-        return this.fallback.distill(doc, context);
+        return this.fallback.distill(doc, fallbackContext);
       }
 
       const json = (await response.json()) as {
@@ -165,12 +192,12 @@ export class LLMDistiller implements Distiller {
       };
       const rawContent = json?.choices?.[0]?.message?.content;
       if (typeof rawContent !== 'string' || !rawContent.trim()) {
-        return this.fallback.distill(doc, context);
+        return this.fallback.distill(doc, fallbackContext);
       }
 
       const parsed = parseJsonPayload(rawContent);
       if (!parsed || !Array.isArray(parsed.candidates)) {
-        return this.fallback.distill(doc, context);
+        return this.fallback.distill(doc, fallbackContext);
       }
 
       const ingestedAt = new Date().toISOString();
@@ -204,6 +231,15 @@ export class LLMDistiller implements Distiller {
 
         const safeTitle = redactSecrets(rawTitle).slice(0, 96);
         const safeBody = redactSecrets(rawBody);
+
+        if (
+          effectiveNoisePatterns.length > 0 &&
+          detectChatter(safeTitle, safeBody, undefined, {
+            customNoisePatterns: effectiveNoisePatterns,
+          }).isChatter
+        ) {
+          continue;
+        }
 
         const rawScope =
           typeof rec.scope === 'string' ? rec.scope.trim() : '';
@@ -288,7 +324,7 @@ export class LLMDistiller implements Distiller {
 
       return results;
     } catch {
-      return this.fallback.distill(doc, context);
+      return this.fallback.distill(doc, fallbackContext);
     } finally {
       clearTimeout(timer);
     }
@@ -297,10 +333,15 @@ export class LLMDistiller implements Distiller {
 
 /** Construct the appropriate Distiller from VaultConfig['distiller']. */
 export function createDistillerFromConfig(
-  config?: VaultConfig['distiller']
+  config?: VaultConfig['distiller'] & {
+    customNoisePatterns?: readonly string[];
+  }
 ): Distiller {
+  const customNoisePatterns = config?.customNoisePatterns;
   if (isZeroTokenModeEnabled() || !config || config.provider === 'heuristic') {
-    return new HeuristicDistiller();
+    return new HeuristicDistiller(
+      customNoisePatterns?.length ? { customNoisePatterns } : undefined
+    );
   }
   const defaultBaseUrl =
     config.provider === 'ollama'
@@ -313,6 +354,7 @@ export function createDistillerFromConfig(
     baseUrl: config.baseUrl ?? defaultBaseUrl,
     model: config.model ?? defaultModel,
     apiKeyEnv: config.apiKeyEnv ?? 'OPENAI_API_KEY',
+    ...(customNoisePatterns?.length ? { customNoisePatterns } : {}),
   });
 }
 

@@ -1,3 +1,5 @@
+import fsSync from 'node:fs';
+import path from 'node:path';
 import type {
   DistillCandidate,
   DistillContext,
@@ -193,7 +195,16 @@ const SUBAGENT_PROMPT_RULES: ChatterRule[] = [
   { pattern: /严格按\s*json\s*格式输出/i, reason: '子代理输出格式提示词' },
   { pattern: /不要包含(?:任何)?(?:解释文字|markdown\s*代码块)/i, reason: '子代理输出格式提示词' },
   { pattern: /\bfile ownership\s*\(strict\b/i, reason: '子代理任务提示词碎片' },
+  { pattern: /\bstrict workspace\s*&\s*file ownership\b/i, reason: '子代理任务提示词碎片' },
   { pattern: /\bdo not touch\b[\s\S]{0,80}\byou own\b/i, reason: '子代理任务提示词碎片' },
+  { pattern: /\byou are this swarm['’]s\b/i, reason: '子代理系统提示词碎片' },
+  { pattern: /\byou have just started\b[\s\S]{0,80}\b(?:assignment|board|swarm)\b/i, reason: '子代理系统提示词碎片' },
+  { pattern: /你是严格的工程复盘分析师/, reason: '子代理角色设定提示词' },
+  {
+    pattern:
+      /(?:^|\n)\s*@?[a-z][a-z0-9_-]{1,28}\s*[：:]\s*(?:改造|审查|按刚才|负责|实现|修复|排查|核查|补充|跟进|验证|重构|同步|清理|检查|继续|接手)/i,
+    reason: '多代理任务指派语句',
+  },
 ];
 
 const AI_PROGRESS_CHATTER_RULES: ChatterRule[] = [
@@ -212,6 +223,13 @@ const AI_PROGRESS_CHATTER_RULES: ChatterRule[] = [
   { pattern: /\blisting files in\s+\S+\s+to locate\b/i, reason: 'AI 目录探索过程播报' },
   { pattern: /\breloading headless (?:browser|chrome)\b/i, reason: 'AI 截图验证过程播报' },
   { pattern: /\btemporary debug print added\b/i, reason: '临时调试日志说明' },
+  { pattern: /可以直接复制发给/, reason: 'AI 交接提示语' },
+  { pattern: /你可以直接体验/, reason: 'AI 交接提示语' },
+  { pattern: /确认后我就/, reason: 'AI 待确认客套语' },
+  { pattern: /如果你决定/, reason: 'AI 待确认客套语' },
+  { pattern: /等你决定/, reason: 'AI 待确认客套语' },
+  { pattern: /(?:随时说|随时告诉我|随时叫我)/, reason: 'AI 收尾客套语' },
+  { pattern: /^\s*(?:(?:我|这边|这里)?有个问题|请问|是否需要)/, reason: '未标点提问或确认性对话' },
 ];
 
 const NESTED_QUANTIFIER_RE = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*?]/;
@@ -320,6 +338,50 @@ const IGNORED_PATH_SEGMENTS = new Set([
   '.gemini',
   '.memloom',
   '.system_generated',
+  '.worktrees',
+  // Common repository subdirectories that must never become bogus project:<subdir> scopes
+  'app',
+  'scripts',
+  'daemon',
+  'cli',
+  'mcp',
+  'hooks',
+  'plugins',
+  'skills',
+  'rules',
+  'lib',
+  'pkg',
+  'cmd',
+  'internal',
+  'api',
+  'web',
+  'ui',
+  'server',
+  'client',
+  'components',
+  'utils',
+  'helpers',
+  'config',
+  'configs',
+  'entries',
+  'archive',
+  'personal',
+  'distiller',
+  'connectors',
+  'dream',
+  'index',
+  'observational',
+  'eval',
+  'fixtures',
+  'mocks',
+  'assets',
+  'public',
+  'static',
+  'bin',
+  'tools',
+  'packages',
+  'services',
+  'modules',
 ]);
 
 interface TextSegment {
@@ -449,7 +511,11 @@ export function detectChatter(
   }
 
   for (const rule of AI_PROGRESS_CHATTER_RULES) {
-    if (rule.pattern.test(combined)) {
+    if (
+      rule.pattern.test(combined) ||
+      (contentWithoutHints && rule.pattern.test(contentWithoutHints)) ||
+      (title && rule.pattern.test(title))
+    ) {
       return { isChatter: true, reason: rule.reason };
     }
   }
@@ -613,6 +679,91 @@ function normalizeProjectScopeName(raw: string): string | null {
   return `project:${clean}`;
 }
 
+const REPO_RELATIVE_CODE_PATH_RE =
+  /(?:^|[\s`'“(（])(?:(?:src|scripts|plugins|tests|dist|cmd|pkg|internal|lib|app|daemon)\/[a-zA-Z0-9._/-]+\.(?:ts|tsx|js|jsx|mjs|cjs|go|py|rs|sh|yaml|yml|json|sql|md)|(?:package\.json|tsconfig\.json|go\.mod|Cargo\.toml|pyproject\.toml|Makefile))\b/;
+
+const GIT_WALK_STOP_DIRS = new Set([
+  '/',
+  '/Users',
+  '/home',
+  '/tmp',
+  '/var',
+  '/private',
+  '/private/tmp',
+  '/private/var',
+]);
+
+/**
+ * Walk up from a filesystem path looking for a `.git` root directory or worktree
+ * `.git` file so subdirectories like `app/`, `scripts/`, or `daemon/` resolve to
+ * the true repository name instead of bogus `project:app`/`project:scripts`/`project:daemon`.
+ */
+function findGitRootProjectScope(candidatePath: string): string | null {
+  const trimmed = candidatePath.trim();
+  if (!trimmed.startsWith('/')) return null;
+
+  let cur = trimmed.replace(/\/+$/, '');
+  if (!cur) return null;
+
+  // If the leaf looks like a filename with an extension, start from its parent directory
+  const leaf = path.posix.basename(cur);
+  if (leaf.includes('.') && !leaf.startsWith('.')) {
+    cur = path.posix.dirname(cur);
+  }
+
+  for (let depth = 0; depth < 12; depth += 1) {
+    if (!cur || cur === '.' || GIT_WALK_STOP_DIRS.has(cur)) {
+      break;
+    }
+    try {
+      if (fsSync.existsSync(path.join(cur, '.git'))) {
+        // If inside `<repo>/.worktrees/<branch>`, resolve `<repo>` instead of worktree folder
+        const parentDir = path.dirname(cur);
+        const repoDir =
+          path.basename(parentDir) === '.worktrees'
+            ? path.dirname(parentDir)
+            : cur;
+        const inferred = normalizeProjectScopeName(path.basename(repoDir));
+        if (inferred) return inferred;
+      }
+    } catch {
+      break;
+    }
+    const next = path.dirname(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+
+  return null;
+}
+
+function inferProjectScopeFromContainerPath(rawPath: string): string | null {
+  const norm = rawPath.replace(/\\/g, '/');
+  // 1. Real filesystem path: prefer walking up to `.git` root
+  const gitScope = findGitRootProjectScope(norm);
+  if (gitScope) return gitScope;
+
+  // 2. Fallback for non-existent/synthetic paths: match repo container directories
+  //    (explicitly excludes `src/` and ignores `app`/`scripts`/`daemon` subdirectories)
+  const wsMatch = norm.match(
+    /\/(?:workspace|workspaces|projects|repos|devops|code)\/([a-zA-Z0-9._-]{2,40})(?:\/([a-zA-Z0-9._-]{2,40}))?/i
+  );
+  if (wsMatch) {
+    const seg2 =
+      wsMatch[2] && !wsMatch[2].includes('.')
+        ? normalizeProjectScopeName(wsMatch[2])
+        : null;
+    if (seg2) return seg2;
+    const seg1 =
+      wsMatch[1] && !wsMatch[1].includes('.')
+        ? normalizeProjectScopeName(wsMatch[1])
+        : null;
+    if (seg1) return seg1;
+  }
+
+  return null;
+}
+
 function inferProjectScopeFromTextOnly(text: string): string | null {
   // 1. Explicit `project:<name>` mention in text
   const explicitScopeMatch = text.match(
@@ -632,9 +783,17 @@ function inferProjectScopeFromTextOnly(text: string): string | null {
     if (inferred) return inferred;
   }
 
-  // 3. Concrete workspace/repo path in text
+  // 3. Concrete absolute filesystem paths in text: walk up to `.git` root first
+  const absPathMatches = text.matchAll(/(?:^|[\s`'“(（])(\/(?:[a-zA-Z0-9._-]+\/)+[a-zA-Z0-9._-]+)/g);
+  for (const m of absPathMatches) {
+    if (!m[1]) continue;
+    const gitScope = findGitRootProjectScope(m[1]);
+    if (gitScope) return gitScope;
+  }
+
+  // 4. Synthetic/remote workspace/repo container paths in text (never matching `/src/`!)
   const pathMatches = text.matchAll(
-    /(?:\/(?:workspace|workspaces|projects|repos|devops|code|src)\/)([a-zA-Z0-9._-]{2,40})(?:\/([a-zA-Z0-9._-]{2,40}))?/gi
+    /(?:\/(?:workspace|workspaces|projects|repos|devops|code)\/)([a-zA-Z0-9._-]{2,40})(?:\/([a-zA-Z0-9._-]{2,40}))?/gi
   );
   for (const m of pathMatches) {
     const seg2 =
@@ -670,7 +829,7 @@ export function inferProjectScope(
     }
   }
 
-  // Clear workspace/repo path in metadata.cwd or doc.path
+  // Clear workspace/repo path in metadata.cwd or doc.path (walking up to .git root first)
   const candidatePaths: string[] = [];
   if (typeof doc?.metadata?.cwd === 'string') {
     candidatePaths.push(doc.metadata.cwd);
@@ -680,31 +839,68 @@ export function inferProjectScope(
   }
 
   for (const p of candidatePaths) {
-    const norm = p.replace(/\\/g, '/');
-    const wsMatch = norm.match(
-      /\/(?:workspace|workspaces|projects|repos|devops|code)\/([a-zA-Z0-9._-]{2,40})(?:\/([a-zA-Z0-9._-]{2,40}))?/i
-    );
-    if (wsMatch) {
-      const seg2 =
-        wsMatch[2] && !wsMatch[2].includes('.')
-          ? normalizeProjectScopeName(wsMatch[2])
-          : null;
-      if (seg2) return seg2;
-      const seg1 =
-        wsMatch[1] && !wsMatch[1].includes('.')
-          ? normalizeProjectScopeName(wsMatch[1])
-          : null;
-      if (seg1) return seg1;
-    }
+    const inferred = inferProjectScopeFromContainerPath(p);
+    if (inferred) return inferred;
   }
 
   return null;
 }
 
+function resolveExplicitScopedProject(
+  text: string,
+  doc?: Pick<RawDocument, 'path' | 'url' | 'title' | 'metadata'>
+): string | null {
+  if (!EXPLICIT_SCOPING_PHRASE_RE.test(text)) {
+    return null;
+  }
+
+  // Named repo right after scoping phrase (e.g. "仅在 memloom 仓库...", "only in memloom repo", "scoped to ferret9")
+  const zhNamedMatch = text.match(
+    /(?:仅在|只在|仅限)\s*`?([a-zA-Z0-9][a-zA-Z0-9._-]{1,39})`?(?:\s*(?:仓库|项目|工程|目录|代码库|repo|project))?/i
+  );
+  if (zhNamedMatch?.[1]) {
+    const candidateName = zhNamedMatch[1].toLowerCase();
+    if (!EXPLICIT_SCOPING_STOPWORDS.has(candidateName)) {
+      const inferred = normalizeProjectScopeName(candidateName);
+      if (inferred) return inferred;
+    }
+  }
+
+  const enNamedMatch = text.match(
+    /(?:\bonly\s+(?:in|for)\b|\bscoped\s+to\b)\s+(?:the\s+)?`?([a-zA-Z0-9][a-zA-Z0-9._-]{1,39})`?(?:\s+(?:repo(?:sitory)?|project|codebase|workspace))?/i
+  );
+  if (enNamedMatch?.[1]) {
+    const candidateName = enNamedMatch[1].toLowerCase();
+    if (!EXPLICIT_SCOPING_STOPWORDS.has(candidateName)) {
+      const inferred = normalizeProjectScopeName(candidateName);
+      if (inferred) return inferred;
+    }
+  }
+
+  // Deictic reference to current repo ("在本仓库", "in this repo", "在该项目", etc.) -> resolve from doc
+  if (DEICTIC_THIS_REPO_RE.test(text)) {
+    const fromDoc = inferProjectScope('', doc);
+    if (fromDoc) return fromDoc;
+  }
+
+  return null;
+}
+
+function mentionsAmbientProject(text: string, ambientScope: string): boolean {
+  const slug = ambientScope.replace(/^project:/i, '').trim();
+  if (!slug || slug.length < 3) return false;
+  // Strip hidden config paths like ~/.memloom/... before matching the repo name
+  const cleaned = text.replace(/~\/\.[a-zA-Z0-9._/-]+/g, ' ');
+  const escaped = escapeRegexLiteral(slug);
+  const wordRe = new RegExp(`(?:^|[^a-zA-Z0-9._-])${escaped}(?:$|[^a-zA-Z0-9._-])`, 'i');
+  return wordRe.test(cleaned);
+}
+
 /**
- * Type-aware scope inference so personal habits (`preference`), general `rule`s,
- * and cross-project reusable `lesson`/`postmortem` knowledge stay `global` instead
- * of being trapped inside an ambient `project:<slug>` workspace scope.
+ * Type-aware scope inference so generic personal habits (`preference`), general `rule`s,
+ * and cross-project reusable `lesson`/`postmortem` knowledge stay `global`, while
+ * repo-specific lessons, preferences, rules, and postmortems (referencing concrete paths,
+ * relative code paths, deictic repo phrases, or the ambient repo name) bind to `project:<slug>`.
  */
 export function inferCandidateScope(
   type: MemoryType,
@@ -717,55 +913,36 @@ export function inferCandidateScope(
     return normalizedBase;
   }
 
-  // 1. Preferences & rules: ignore ambient cwd/doc.path so general personal habits
-  //    and universal rules stay 'global', while genuinely project-bound text
-  //    (concrete repo path, GitHub repo URL, explicit `project:<name>`, or explicit
-  //    scoping phrase like "仅在 memloom 仓库" / "only in this repo") binds to `project:<slug>`.
-  if (type === 'preference' || type === 'rule') {
+  // 1. Preferences, rules, lessons, and postmortems:
+  //    Keep genuinely generic habits/rules/cross-project lessons in 'global',
+  //    but bind repo-specific items (explicit path, GitHub URL, scoping phrase,
+  //    relative repo code path, or explicit ambient repo mention) to `project:<slug>`.
+  if (
+    type === 'preference' ||
+    type === 'rule' ||
+    type === 'lesson' ||
+    type === 'postmortem'
+  ) {
     const fromText = inferProjectScopeFromTextOnly(text);
     if (fromText) return fromText;
 
-    if (EXPLICIT_SCOPING_PHRASE_RE.test(text)) {
-      // Named repo right after scoping phrase (e.g. "仅在 memloom 仓库...", "only in memloom repo", "scoped to ferret9")
-      const zhNamedMatch = text.match(
-        /(?:仅在|只在|仅限)\s*`?([a-zA-Z0-9][a-zA-Z0-9._-]{1,39})`?(?:\s*(?:仓库|项目|工程|目录|代码库|repo|project))?/i
-      );
-      if (zhNamedMatch?.[1]) {
-        const candidateName = zhNamedMatch[1].toLowerCase();
-        if (!EXPLICIT_SCOPING_STOPWORDS.has(candidateName)) {
-          const inferred = normalizeProjectScopeName(candidateName);
-          if (inferred) return inferred;
-        }
-      }
+    const fromScopedPhrase = resolveExplicitScopedProject(text, doc);
+    if (fromScopedPhrase) return fromScopedPhrase;
 
-      const enNamedMatch = text.match(
-        /(?:\bonly\s+(?:in|for)\b|\bscoped\s+to\b)\s+(?:the\s+)?`?([a-zA-Z0-9][a-zA-Z0-9._-]{1,39})`?(?:\s+(?:repo(?:sitory)?|project|codebase|workspace))?/i
-      );
-      if (enNamedMatch?.[1]) {
-        const candidateName = enNamedMatch[1].toLowerCase();
-        if (!EXPLICIT_SCOPING_STOPWORDS.has(candidateName)) {
-          const inferred = normalizeProjectScopeName(candidateName);
-          if (inferred) return inferred;
-        }
-      }
-
-      // Deictic reference to current repo ("在本仓库", "in this repo", "在该项目", etc.) -> resolve from doc
-      if (DEICTIC_THIS_REPO_RE.test(text)) {
-        const fromDoc = inferProjectScope('', doc);
-        if (fromDoc) return fromDoc;
+    const ambientScope = inferProjectScope('', doc);
+    if (ambientScope) {
+      if (
+        REPO_RELATIVE_CODE_PATH_RE.test(text) ||
+        mentionsAmbientProject(text, ambientScope)
+      ) {
+        return ambientScope;
       }
     }
 
     return 'global';
   }
 
-  // 2. Lessons & postmortems stay 'global' unless the segment text itself references
-  //    a specific project/repo (never inferred solely from ambient cwd/doc.path).
-  if (type === 'lesson' || type === 'postmortem') {
-    return inferProjectScopeFromTextOnly(text) ?? 'global';
-  }
-
-  // 3. Decisions, facts, working, note, source keep ambient project inference.
+  // 2. Decisions, facts, working, note, source keep ambient project inference.
   return inferProjectScope(text, doc) ?? normalizedBase;
 }
 
@@ -908,10 +1085,10 @@ function splitIntoSegments(content: string): TextSegment[] {
       currentLines = [];
       return;
     }
-    // Strip huge fenced code blocks while keeping short inline snippets
+    // Strip huge fenced code blocks (> 2000 chars) while preserving SQL/YAML/CLI snippets in lessons
     const withoutLargeCode = joined.replace(
       /```[\s\S]*?```/g,
-      (block) => (block.length > 350 ? '\n' : block)
+      (block) => (block.length > 2000 ? '\n' : block)
     );
 
     const paragraphs = withoutLargeCode
