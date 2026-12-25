@@ -4,6 +4,7 @@ import {
   type MemoryTrustLevel,
   type SimilarityFinder,
 } from '../../types.js';
+import { isImmutableBodyMemory } from '../../vault/quality.js';
 import { detectConflictReason, orderOlderNewer } from './conflict.js';
 import type {
   ActiveDuplicatePair,
@@ -186,6 +187,13 @@ export function chooseCanonicalPair(
   a: MemoryEntry,
   b: MemoryEntry
 ): { target: MemoryEntry; duplicate: MemoryEntry } {
+  const verbatimA = a.verbatim === true ? 1 : 0;
+  const verbatimB = b.verbatim === true ? 1 : 0;
+  if (verbatimA !== verbatimB) {
+    return verbatimA > verbatimB
+      ? { target: a, duplicate: b }
+      : { target: b, duplicate: a };
+  }
   const pinnedA = a.pinned === true ? 1 : 0;
   const pinnedB = b.pinned === true ? 1 : 0;
   if (pinnedA !== pinnedB) {
@@ -367,12 +375,32 @@ export async function gatherPairSignals(
       (!sameScope && combinedSim >= 0.8 && contentSim >= 0.65);
 
     if (isNearDuplicate) {
+      // Never auto-merge two distinct verbatim entries (e.g. separate synced lessons files)
+      if (a.verbatim === true && b.verbatim === true) {
+        return;
+      }
       const { target, duplicate } = chooseCanonicalPair(a, b);
       const similarity = Math.min(
         1,
         Math.round(Math.max(combinedSim, contentSim, exactTitle ? 0.85 : 0) * 1000) /
           1000
       );
+      // If either entry has an immutable body and the duplicate is not strictly contained,
+      // route to semantic review queue instead of destructive merge.
+      if (
+        (isImmutableBodyMemory(target) || isImmutableBodyMemory(duplicate)) &&
+        (duplicate.verbatim === true ||
+          duplicate.pinned === true ||
+          classifyDuplicateMergeMode(target.content, duplicate.content) !== 'contained')
+      ) {
+        mediumSimilarityPairs.push({
+          target,
+          duplicate,
+          similarity,
+          reason: `Protected immutable pair in scope "${target.scope}" (non-destructive review only; similarity=${similarity.toFixed(2)})`,
+        });
+        return;
+      }
       duplicates.push({
         target,
         duplicate,
@@ -547,7 +575,17 @@ export function findActiveDuplicatePairs(
 
         if (similarity < minSimilarity) continue;
 
+        if (a.verbatim === true && b.verbatim === true) continue;
+
         const { target, duplicate } = chooseCanonicalPair(a, b);
+        if (
+          (isImmutableBodyMemory(target) || isImmutableBodyMemory(duplicate)) &&
+          (duplicate.verbatim === true ||
+            duplicate.pinned === true ||
+            classifyDuplicateMergeMode(target.content, duplicate.content) !== 'contained')
+        ) {
+          continue;
+        }
         rawCandidates.push({ target, duplicate, similarity });
       }
     }

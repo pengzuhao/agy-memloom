@@ -1660,7 +1660,7 @@ describe('MemLoom End-to-End Verification', () => {
         auditVault,
         '--json',
       ]);
-      expect(cjkMem.memory.filePath).toContain('禁止在代码中硬编码数据库密钥');
+      expect(cjkMem.memory.filePath).toMatch(/^memories\/pref-[a-f0-9]{8}\.md$/);
 
       const got = await runCliJson<{ memory: { id: string; title: string } }>([
         'get',

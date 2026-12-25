@@ -22,7 +22,12 @@ import type {
   MemoryEntry,
   SimilarityFinder,
 } from '../types.js';
-import { Vault, atomicWriteFile, resolveSafeVaultPath } from '../vault/index.js';
+import {
+  Vault,
+  atomicWriteFile,
+  isImmutableBodyMemory,
+  resolveSafeVaultPath,
+} from '../vault/index.js';
 import {
   captureDreamAuditSnapshot,
   mergeDreamAuditSnapshot,
@@ -41,6 +46,7 @@ import {
   commitDreamChangesIfGitRepo,
   createPreDreamSnapshot,
   restoreDreamSnapshot,
+  runPostDreamHygieneChecks,
   validatePostDreamVault,
   type DreamSnapshot,
 } from './safety.js';
@@ -61,6 +67,7 @@ import {
   DEFAULT_MAX_INDEX_BYTES,
   DEFAULT_MAX_INDEX_LINES,
   buildMemoryMd,
+  compileOpsIndex,
   compileWikiPages,
   mergeAnchors,
 } from './wiki-compiler.js';
@@ -466,14 +473,18 @@ export class DreamEngine {
       }
 
       const lastDreamAtMs = state.lastDreamAt ? Date.parse(state.lastDreamAt) : undefined;
-      const { batch, batchCapped } = selectIncrementalBatch(scan.entries, {
-        maxBatchSize,
-        nowMs,
-        nowIso: ranAt,
-        inboxMaxAgeDays,
-        lastDreamAtMs,
-        allowedMemoryIds: options.allowedMemoryIds,
-      });
+      const { batch, batchCapped, nextLastScannedId } = selectIncrementalBatch(
+        scan.entries,
+        {
+          maxBatchSize,
+          nowMs,
+          nowIso: ranAt,
+          inboxMaxAgeDays,
+          lastDreamAtMs,
+          allowedMemoryIds: options.allowedMemoryIds,
+          lastScannedId: state.lastScannedId,
+        }
+      );
 
       const actions: DreamAction[] = [];
 
@@ -672,6 +683,25 @@ export class DreamEngine {
         );
         const { preservedAnchors, mergedKeywords } = synthesized;
 
+        // Hard verbatim barrier: never destructively mutate immutable memories (postmortem/rule/verbatim/pinned)
+        if (synthesized.mode === 'immutable_skip') {
+          actions.push({
+            type: 'flag_review',
+            applied: false,
+            memoryIds: [currentTarget.id, currentDuplicate.id],
+            filePath: currentTarget.filePath,
+            description: `Skipped destructive merge on protected immutable memory "${currentTarget.title}" vs "${currentDuplicate.title}" (similarity ${dup.similarity.toFixed(2)})`,
+            details: {
+              targetId: currentTarget.id,
+              sourceMemoryId: currentDuplicate.id,
+              similarity: dup.similarity,
+              mergeMode: synthesized.mode,
+              reason: dup.reason,
+            },
+          });
+          continue;
+        }
+
         if (autoApplyMerges && !dryRun) {
           let merged: MemoryEntry;
 
@@ -823,6 +853,25 @@ export class DreamEngine {
       }
 
       for (const conflict of conflicts) {
+        // Non-destructive conflict handling: flag older Track 2 entry with needsReview instead of silent body rewrite
+        if (
+          autoApplyMerges &&
+          !dryRun &&
+          !isImmutableBodyMemory(conflict.older) &&
+          !conflict.older.needsReview
+        ) {
+          try {
+            const flagged = await this.vault.update(conflict.older.id, {
+              needsReview: true,
+              reviewReason: `conflict-with:${conflict.newer.id}`,
+            });
+            touchedFilePaths.add(flagged.filePath);
+            activeMap.set(flagged.id, flagged);
+            await this.onMemoryUpdated?.(flagged);
+          } catch {
+            // Best-effort non-destructive review flag
+          }
+        }
         actions.push({
           type: 'flag_conflict',
           applied: false,
@@ -845,6 +894,35 @@ export class DreamEngine {
       }
 
       actions.push(...llmSuggestions);
+
+      // Post-Dream hygiene patrol: flag dead local file:/// links and <truncated N bytes> artifacts
+      const hygiene = await runPostDreamHygieneChecks(this.vault.root, {
+        dryRun,
+        entries: Array.from(activeMap.values()),
+        onMemoryUpdated: async (updated) => {
+          touchedFilePaths.add(updated.filePath);
+          activeMap.set(updated.id, updated);
+          await this.onMemoryUpdated?.(updated);
+        },
+      });
+      for (const finding of hygiene.findings) {
+        actions.push({
+          type: 'flag_review',
+          applied: finding.flagged,
+          memoryIds: [finding.memoryId],
+          filePath: finding.filePath,
+          description: `Hygiene check flagged "${finding.memoryId}": ${finding.reviewReason}`,
+          details: {
+            reviewReason: finding.reviewReason,
+            ...(finding.deadFileLinks.length > 0
+              ? { deadFileLinks: finding.deadFileLinks }
+              : {}),
+            ...(finding.truncatedMarkers.length > 0
+              ? { truncatedMarkers: finding.truncatedMarkers }
+              : {}),
+          },
+        });
+      }
 
       // Build unresolved Stage 1 -> Stage 2 semanticQueue
       const semanticQueue: DreamSemanticCandidate[] = [];
@@ -917,6 +995,8 @@ export class DreamEngine {
           current.title,
           current.summary ?? '',
           current.content,
+          current.source?.ref ?? '',
+          current.sourceRelPath ?? '',
           ...(current.anchors ?? []),
         ].join('\n');
         const concreteProjectScope = detectConcreteProjectScopeInText(entryText);
@@ -924,6 +1004,7 @@ export class DreamEngine {
         if (
           scopeLower.startsWith('project:') &&
           SCOPE_PROMOTION_TYPES.has(current.type) &&
+          current.verbatim !== true &&
           !concreteProjectScope
         ) {
           const beforeLen = semanticQueue.length;
@@ -1004,6 +1085,37 @@ export class DreamEngine {
             details: {
               scope: page.scope,
               slug: page.slug,
+            },
+          });
+        }
+
+        // Compile Track 1 ops-index.md when active verified postmortems or rules exist
+        const opsIndex = compileOpsIndex(finalActive, { generatedAt: ranAt });
+        if (opsIndex.includedCount > 0) {
+          const absOpsPath = resolveSafeVaultPath(this.vault.root, opsIndex.filePath);
+          if (!dryRun) {
+            await atomicWriteFile(absOpsPath, opsIndex.content);
+            touchedFilePaths.add(opsIndex.filePath);
+            wikiPagesCompiled.push(opsIndex.filePath);
+            localAuditChanges.push({
+              kind: 'wiki',
+              scope: 'ops',
+              targetId: opsIndex.slug,
+              afterTitle: opsIndex.filePath,
+              reason: `Compiled ops index ${opsIndex.filePath} (${opsIndex.includedCount} verified postmortems/rules)`,
+            });
+          }
+          actions.push({
+            type: 'compile_wiki',
+            applied: !dryRun,
+            memoryIds: opsIndex.includedIds,
+            filePath: opsIndex.filePath,
+            description: `${dryRun ? 'Would compile' : 'Compiled'} ops index ${opsIndex.filePath} (${opsIndex.includedCount} verified postmortems/rules, ${opsIndex.byteLength} bytes)`,
+            details: {
+              scope: 'ops',
+              slug: opsIndex.slug,
+              byteLength: opsIndex.byteLength,
+              omittedCount: opsIndex.omittedCount,
             },
           });
         }
@@ -1271,6 +1383,7 @@ export class DreamEngine {
           lastEstimatedTokens: runRecord.estimatedTotalTokens,
           lastSemanticQueueCount: semanticQueue.length,
           lastSemanticQueue: semanticQueue,
+          ...(nextLastScannedId ? { lastScannedId: nextLastScannedId } : {}),
         };
         delete nextState.inFlightSince;
         if (stage === 'agent') {
@@ -1349,9 +1462,14 @@ export class DreamEngine {
   ): DateCandidate[] {
     const results: DateCandidate[] = [];
     for (const entry of entries) {
+      // Hard verbatim barrier: NEVER run relative date normalization on immutable memories
+      if (isImmutableBodyMemory(entry)) {
+        continue;
+      }
       const anchor = entry.recordedAt ?? entry.createdAt ?? fallbackAnchor;
       const normalized = normalizeRelativeDates(entry.content, anchor, {
         protectedStrings: entry.anchors,
+        entry,
       });
       if (normalized.changed) {
         results.push({

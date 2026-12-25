@@ -82,7 +82,8 @@ export type SynthesizedMergeMode =
   | 'contained'
   | 'superset'
   | 'delta_procedural'
-  | 'atomic_claims';
+  | 'atomic_claims'
+  | 'immutable_skip';
 
 /** Result of synthesizing two near-duplicate memories without raw `---` concatenation bloat. */
 export interface SynthesizedMergeResult {

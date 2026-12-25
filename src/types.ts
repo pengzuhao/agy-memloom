@@ -69,6 +69,9 @@ export const MEMORY_TRUST_LEVELS = [
 
 export type MemoryTrustLevel = (typeof MEMORY_TRUST_LEVELS)[number];
 
+/** Convenience alias for `MemoryTrustLevel`. */
+export type TrustLevel = MemoryTrustLevel;
+
 export const UI_LANGUAGES = ['zh', 'en'] as const;
 
 export type UiLanguage = (typeof UI_LANGUAGES)[number];
@@ -139,6 +142,20 @@ export interface MemoryEntry {
   lastAccessedAt?: string;
   /** Total number of recorded accesses/recalls. */
   accessCount: number;
+  /** When true, body is immutable (protected from Dream rewriting, date normalization, and destructive replace/merge). */
+  verbatim?: boolean;
+  /** SHA-256 hex digest of normalized body content for idempotent change/duplicate detection. */
+  checksum?: string;
+  /** Operational environment metadata (e.g. "prod", "ack-prod", "staging"). */
+  env?: string;
+  /** Concise 1-line symptom/anchor summary (<= 150 chars) used in compiled ops-index tables. */
+  symptom?: string;
+  /** Verification command/output proof confirming resolution. */
+  verifiedProof?: string;
+  /** Source-relative POSIX path for read-only synced external documents. */
+  sourceRelPath?: string;
+  /** Quality gate / lint warnings attached when staged or validated. */
+  lintWarnings?: string[];
   /** Vault-relative POSIX path to the Markdown file (e.g. "memories/my-note.md"). */
   filePath: string;
 }
@@ -170,6 +187,13 @@ export interface MemoryFrontmatter {
   trustLevel?: MemoryTrustLevel;
   lastAccessedAt?: string;
   accessCount: number;
+  verbatim?: boolean;
+  checksum?: string;
+  env?: string;
+  symptom?: string;
+  verifiedProof?: string;
+  sourceRelPath?: string;
+  lintWarnings?: string[];
 }
 
 /** Input payload for creating a new memory in the vault. */
@@ -214,8 +238,24 @@ export interface CreateMemoryInput {
   validTo?: string;
   /** Optional ISO-8601 recording timestamp (defaults to createdAt). */
   recordedAt?: string;
-  /** Optional trust level (defaults to "verified" for active user saves, "auto" for inbox). */
+  /** Optional trust level (defaults to "verified" for fast-path or explicitly verified saves, "auto" otherwise). */
   trustLevel?: MemoryTrustLevel;
+  /** Optional external identifier (e.g. "lessons:L076") used for deterministic compact ID generation. */
+  externalId?: string;
+  /** Mark body as immutable (protected from Dream rewriting, date normalization, and destructive merge). */
+  verbatim?: boolean;
+  /** Optional pre-computed normalized body SHA-256 hex digest (auto-computed if omitted). */
+  checksum?: string;
+  /** Optional environment metadata (e.g. "prod", "ack-prod"). */
+  env?: string;
+  /** Optional concise 1-line symptom/anchor summary (<= 150 chars). */
+  symptom?: string;
+  /** Optional verification proof confirming fix worked. */
+  verifiedProof?: string;
+  /** Optional source-relative POSIX path for read-only synced documents. */
+  sourceRelPath?: string;
+  /** Optional quality gate / lint warnings. */
+  lintWarnings?: string[];
 }
 
 /** Partial update payload for an existing memory. */
@@ -247,8 +287,23 @@ export interface UpdateMemoryInput {
   validTo?: string;
   recordedAt?: string;
   trustLevel?: MemoryTrustLevel;
+  verbatim?: boolean;
+  checksum?: string;
+  env?: string;
+  symptom?: string;
+  verifiedProof?: string;
+  sourceRelPath?: string;
+  lintWarnings?: string[];
   /** Optional optimistic concurrency guard: rejects update if current entry's updatedAt differs. */
   expectedUpdatedAt?: string;
+}
+
+/** Options for approving a staged inbox memory. */
+export interface ApproveInboxOptions extends Omit<UpdateMemoryInput, 'status'> {
+  /** When true (bulk-approve), keeps `trustLevel: 'auto'` unless `trustLevel` is explicitly passed. */
+  batch?: boolean;
+  /** Explicit trust level override. */
+  trustLevel?: TrustLevel;
 }
 
 /** Input payload for merging new knowledge into an existing memory. */
@@ -967,6 +1022,8 @@ export interface DreamState {
   lastSemanticQueueCount?: number;
   /** Most recent unresolved semantic candidates emitted by Stage 1 for Stage 2 handoff. */
   lastSemanticQueue?: DreamSemanticCandidate[];
+  /** Round-robin cursor of the last scanned memory ID in Stage 1 incremental batches. */
+  lastScannedId?: string;
   sessionsSinceLastDream: number;
   totalRuns: number;
   lastReportSummary?: string;

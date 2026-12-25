@@ -1,5 +1,6 @@
 import type { MemoryEntry, MemorySource, MemoryType } from '../../types.js';
 import { extractHardAnchors } from '../../vault/extract.js';
+import { isImmutableBodyMemory } from '../../vault/quality.js';
 import { mergeAnchors } from '../wiki-compiler.js';
 import {
   classifyDuplicateMergeMode,
@@ -384,6 +385,37 @@ export function synthesizeMergedMemoryContent(
   const mergedKeywords = mergeKeywords(target.keywords, duplicate.keywords);
   const mergedTags = Array.from(new Set([...target.tags, ...duplicate.tags]));
   const baseMode = classifyDuplicateMergeMode(target.content, duplicate.content);
+
+  // Hard verbatim barrier: NEVER run delta_procedural, superset replace, or heading-stripping
+  // synthesis on postmortem/rule/verbatim:true/pinned:true memories.
+  if (isImmutableBodyMemory(target) || isImmutableBodyMemory(duplicate)) {
+    if (
+      baseMode === 'contained' &&
+      duplicate.verbatim !== true &&
+      duplicate.pinned !== true
+    ) {
+      return {
+        mode: 'contained',
+        content: target.content,
+        includesProvenance: false,
+        addedClaimsCount: 0,
+        preservedAntiPatternsCount: 0,
+        preservedAnchors,
+        mergedKeywords,
+        mergedTags,
+      };
+    }
+    return {
+      mode: 'immutable_skip',
+      content: target.content,
+      includesProvenance: false,
+      addedClaimsCount: 0,
+      preservedAntiPatternsCount: 0,
+      preservedAnchors,
+      mergedKeywords,
+      mergedTags,
+    };
+  }
 
   if (baseMode === 'contained') {
     return {

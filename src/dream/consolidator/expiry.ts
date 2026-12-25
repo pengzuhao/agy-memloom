@@ -1,4 +1,5 @@
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_WORKING_TTL_DAYS,
@@ -20,7 +21,8 @@ export const SCOPE_PROMOTION_TYPES = new Set<MemoryType>([
   'postmortem',
 ]);
 
-const IGNORED_SCOPE_PATH_SEGMENTS = new Set([
+/** Container / workspace umbrella directory names that should not become project scopes themselves. */
+const UMBRELLA_DIR_SEGMENTS = new Set([
   'users',
   'home',
   'desktop',
@@ -34,6 +36,19 @@ const IGNORED_SCOPE_PATH_SEGMENTS = new Set([
   'repo',
   'devops',
   'code',
+  'tmp',
+  'temp',
+  'var',
+  'etc',
+  'opt',
+  'root',
+  'private',
+  'mymacs',
+]);
+
+/** Common repo subdirectory names that must never be mistaken for project names. */
+const IGNORED_SCOPE_PATH_SEGMENTS = new Set([
+  ...UMBRELLA_DIR_SEGMENTS,
   'src',
   'lib',
   'dist',
@@ -43,15 +58,40 @@ const IGNORED_SCOPE_PATH_SEGMENTS = new Set([
   'tests',
   'scripts',
   'config',
-  'tmp',
-  'temp',
-  'var',
-  'etc',
-  'opt',
-  'root',
-  'private',
   'node_modules',
-  'mymacs',
+  'app',
+  'apps',
+  'daemon',
+  'server',
+  'client',
+  'web',
+  'ui',
+  'api',
+  'cmd',
+  'pkg',
+  'internal',
+  'packages',
+  'modules',
+  'components',
+  'services',
+  'hooks',
+  'plugins',
+  'bin',
+  'tools',
+  'migrations',
+  'deploy',
+  'k8s',
+  'helm',
+  'charts',
+  'infra',
+  'terraform',
+  'ci',
+  'workflows',
+  'entries',
+  'wiki',
+  'memories',
+  'inbox',
+  'sources',
 ]);
 
 export function normalizeDetectedProjectScope(raw: string): string | null {
@@ -74,8 +114,77 @@ export function normalizeDetectedProjectScope(raw: string): string | null {
 }
 
 /**
+ * Walk upward from `fsPath` (when it or an ancestor exists on disk) to locate the nearest
+ * `.git` root directory and infer `project:<repo>` accurately (e.g. `/devops/agy-pet/daemon`
+ * -> `project:agy-pet`, NEVER `project:daemon`).
+ */
+export function inferScopeFromPath(fsPath: string): string | null {
+  if (!fsPath || typeof fsPath !== 'string') return null;
+  const cleaned = fsPath.trim().replace(/^file:\/\//i, '').replace(/\\/g, '/');
+  if (!cleaned) return null;
+
+  const homeDir = path.resolve(os.homedir());
+  let candidate = path.isAbsolute(cleaned) ? path.resolve(cleaned) : null;
+
+  // Walk upward on disk looking for `.git` if the path (or an ancestor inside filesystem) exists
+  if (candidate) {
+    const originalSegments = candidate.split(path.sep).filter(Boolean);
+    let cur = candidate;
+    let depth = 0;
+    while (depth < 16) {
+      depth += 1;
+      if (cur === homeDir || cur === path.dirname(cur)) {
+        break;
+      }
+      try {
+        if (existsSync(path.join(cur, '.git'))) {
+          const base = path.basename(cur);
+          // If `.git` is on an umbrella monorepo (e.g. mymacs), pick the first sub-project directory beneath it
+          if (UMBRELLA_DIR_SEGMENTS.has(base.toLowerCase())) {
+            const rootSegs = cur.split(path.sep).filter(Boolean);
+            const nextChild = originalSegments[rootSegs.length];
+            if (nextChild && !nextChild.includes('.')) {
+              const childScope = normalizeDetectedProjectScope(nextChild);
+              if (childScope) return childScope;
+            }
+          }
+          const rootScope = normalizeDetectedProjectScope(base);
+          if (rootScope) return rootScope;
+          break;
+        }
+      } catch {
+        // Ignore fs permission errors and fall back to lexical path parsing
+        break;
+      }
+      cur = path.dirname(cur);
+    }
+  }
+
+  // Lexical fallback when path does not exist on disk (e.g. synthetic or remote paths):
+  // Match `/<workspace-root>/<repo>[/<sub-project>]` preferring `<repo>` FIRST unless `<repo>` is an umbrella dir!
+  const workspaceMatch = cleaned.match(
+    /(?:\/(?:workspace|workspaces|projects|repos|devops|code)\/)([a-zA-Z0-9._-]{2,40})(?:\/([a-zA-Z0-9._-]{2,40}))?/i
+  );
+  if (workspaceMatch) {
+    const seg1Raw = workspaceMatch[1];
+    const seg2Raw = workspaceMatch[2];
+    if (seg1Raw && !seg1Raw.includes('.')) {
+      const seg1Scope = normalizeDetectedProjectScope(seg1Raw);
+      if (seg1Scope) return seg1Scope;
+    }
+    if (seg2Raw && !seg2Raw.includes('.')) {
+      const seg2Scope = normalizeDetectedProjectScope(seg2Raw);
+      if (seg2Scope) return seg2Scope;
+    }
+  }
+
+  return null;
+}
+
+/**
  * Detect whether a memory's own text/anchors explicitly cite a single concrete
- * `project:<slug>`, GitHub/GitLab repository URL, or concrete workspace/repo path.
+ * `project:<slug>`, GitHub/GitLab repository URL, or concrete workspace/repo path
+ * (walking upward to `.git` root when the path exists on disk).
  */
 export function detectConcreteProjectScopeInText(text: string): string | null {
   const normalizedText = text.replace(/\\/g, '/');
@@ -96,16 +205,28 @@ export function detectConcreteProjectScopeInText(text: string): string | null {
     if (scope) return scope;
   }
 
+  // 1. Check absolute filesystem paths on disk first via `.git` root walk
+  const absPathMatches = normalizedText.matchAll(
+    /(?:^|[\s(`"'])(?:file:\/\/)?(\/[a-zA-Z0-9._@~-]+(?:\/[a-zA-Z0-9._@~-]+)+)/g
+  );
+  for (const m of absPathMatches) {
+    const candidatePath = m[1]?.replace(/[.,;:!?)}\]]+$/, '');
+    if (!candidatePath) continue;
+    const scope = inferScopeFromPath(candidatePath);
+    if (scope) return scope;
+  }
+
+  // 2. Check workspace/repo path patterns (including Windows drive paths normalized to `/`)
   const pathMatches = normalizedText.matchAll(
     /(?:\/(?:workspace|workspaces|projects|repos|devops|code)\/)([a-zA-Z0-9._-]{2,40})(?:\/([a-zA-Z0-9._-]{2,40}))?/gi
   );
   for (const m of pathMatches) {
-    const seg2 =
-      m[2] && !m[2].includes('.') ? normalizeDetectedProjectScope(m[2]) : null;
-    if (seg2) return seg2;
     const seg1 =
       m[1] && !m[1].includes('.') ? normalizeDetectedProjectScope(m[1]) : null;
     if (seg1) return seg1;
+    const seg2 =
+      m[2] && !m[2].includes('.') ? normalizeDetectedProjectScope(m[2]) : null;
+    if (seg2) return seg2;
   }
 
   return null;
@@ -214,7 +335,11 @@ export function getExpirationReason(
   return null;
 }
 
-/** Select a priority-ranked incremental Dream batch capped to `maxBatchSize`. */
+/**
+ * Select a priority-ranked incremental Dream batch capped to `maxBatchSize`,
+ * supporting a round-robin `lastScannedId` cursor across Priority-3 steady-state entries
+ * so memories beyond the top-50 `updatedAt DESC` window are scanned evenly across runs.
+ */
 export function selectIncrementalBatch(
   entries: MemoryEntry[],
   opts: {
@@ -224,11 +349,13 @@ export function selectIncrementalBatch(
     inboxMaxAgeDays: number;
     lastDreamAtMs?: number;
     allowedMemoryIds?: string[];
+    lastScannedId?: string;
   }
 ): {
   batch: MemoryEntry[];
   totalEligible: number;
   batchCapped: boolean;
+  nextLastScannedId?: string;
 } {
   const allowedSet =
     Array.isArray(opts.allowedMemoryIds) && opts.allowedMemoryIds.length > 0
@@ -241,41 +368,75 @@ export function selectIncrementalBatch(
       (!allowedSet || allowedSet.has(e.id))
   );
 
-  const ranked = eligible.map((entry) => {
-    let priority = 3;
+  const highPriority: Array<{ entry: MemoryEntry; priority: number }> = [];
+  const steadyPool: MemoryEntry[] = [];
+
+  for (const entry of eligible) {
     if (entry.needsReview === true) {
-      priority = 0;
+      highPriority.push({ entry, priority: 0 });
     } else if (
       getExpirationReason(entry, opts.nowMs, opts.nowIso, opts.inboxMaxAgeDays) !==
       null
     ) {
-      priority = 1;
+      highPriority.push({ entry, priority: 1 });
     } else if (
       opts.lastDreamAtMs !== undefined &&
       Number.isFinite(opts.lastDreamAtMs)
     ) {
       const updatedMs = Date.parse(entry.updatedAt || entry.createdAt);
       if (Number.isFinite(updatedMs) && updatedMs > opts.lastDreamAtMs) {
-        priority = 2;
+        highPriority.push({ entry, priority: 2 });
+      } else {
+        steadyPool.push(entry);
       }
+    } else {
+      steadyPool.push(entry);
     }
-    return { entry, priority };
-  });
+  }
 
-  ranked.sort((a, b) => {
+  highPriority.sort((a, b) => {
     if (a.priority !== b.priority) return a.priority - b.priority;
     const updCmp = b.entry.updatedAt.localeCompare(a.entry.updatedAt);
     if (updCmp !== 0) return updCmp;
     return a.entry.id.localeCompare(b.entry.id);
   });
 
+  // Sort steady-state pool by ID ASC and rotate strictly after `lastScannedId`
+  steadyPool.sort((a, b) => a.id.localeCompare(b.id));
+  let orderedSteady = steadyPool;
+  const cursorId = opts.lastScannedId?.trim();
+  if (cursorId && steadyPool.length > 0) {
+    const startIdx = steadyPool.findIndex((e) => e.id.localeCompare(cursorId) > 0);
+    if (startIdx > 0) {
+      orderedSteady = [
+        ...steadyPool.slice(startIdx),
+        ...steadyPool.slice(0, startIdx),
+      ];
+    }
+  }
+
+  const combined: Array<{ entry: MemoryEntry; isSteady: boolean }> = [
+    ...highPriority.map((r) => ({ entry: r.entry, isSteady: false })),
+    ...orderedSteady.map((entry) => ({ entry, isSteady: true })),
+  ];
+
   const cap = Math.max(1, Math.floor(opts.maxBatchSize));
-  const batchCapped = ranked.length > cap;
-  const batch = ranked.slice(0, cap).map((r) => r.entry);
+  const batchCapped = combined.length > cap;
+  const selected = combined.slice(0, cap);
+  const batch = selected.map((r) => r.entry);
+
+  let nextLastScannedId = cursorId || undefined;
+  for (let i = selected.length - 1; i >= 0; i--) {
+    if (selected[i]!.isSteady) {
+      nextLastScannedId = selected[i]!.entry.id;
+      break;
+    }
+  }
 
   return {
     batch,
-    totalEligible: ranked.length,
+    totalEligible: combined.length,
     batchCapped,
+    ...(nextLastScannedId ? { nextLastScannedId } : {}),
   };
 }

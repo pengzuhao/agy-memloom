@@ -121,7 +121,7 @@ describe('MemLoom Vault & Config', () => {
         content: '所有密钥必须从环境变量或凭据管理器加载。',
         type: 'preference',
       });
-      expect(zhMem.id).toMatch(/^preference-禁止在代码中硬编码数据库密钥-[a-f0-9]{8}$/);
+      expect(zhMem.id).toMatch(/^pref-[a-f0-9]{8}$/);
       expect(zhMem.filePath).toBe(`memories/${zhMem.id}.md`);
       expect((await getMemory(vaultDir, zhMem.id))?.title).toBe(
         '禁止在代码中硬编码数据库密钥'
@@ -563,7 +563,7 @@ describe('MemLoom Vault & Config', () => {
     it('persists validFrom, validTo, recordedAt, and trustLevel with backward-compatible defaults', async () => {
       await initVault(vaultDir);
 
-      // Direct active memory defaults to verified trustLevel and validFrom/recordedAt = createdAt
+      // Non-fast-path active memory defaults to auto trustLevel unless verified: true is passed
       const direct = await createMemory(vaultDir, {
         id: 'fact-bitemporal-1',
         title: 'Production cluster runs K8s 1.31',
@@ -572,7 +572,7 @@ describe('MemLoom Vault & Config', () => {
         validFrom: '2026-01-01T00:00:00.000Z',
         recordedAt: '2026-01-02T00:00:00.000Z',
       });
-      expect(direct.trustLevel).toBe('verified');
+      expect(direct.trustLevel).toBe('auto');
       expect(direct.validFrom).toBe('2026-01-01T00:00:00.000Z');
       expect(direct.recordedAt).toBe('2026-01-02T00:00:00.000Z');
       expect(direct.validTo).toBeUndefined();
@@ -934,12 +934,25 @@ describe('MemLoom Vault & Config', () => {
       expect(unverified.trustLevel).toBe('auto');
       expect(unverified.expiresAt).toBeDefined();
 
-      // Merge unions keywords and preserves ALL anchors verbatim from target + source + input
-      const target = await createMemory(vaultDir, {
-        id: 'postmortem-dns-base',
+      // Valid postmortem passes quality gate into active + verified
+      const pmEntry = await createMemory(vaultDir, {
+        id: 'postmortem-dns-valid',
         title: 'CoreDNS timeout postmortem',
-        content: 'Pod default `ndots:5` caused lookup storms.',
+        content:
+          'Symptom: pod DNS lookups hit ETIMEDOUT spikes. Root cause: default `ndots:5` caused search-domain storms. Fix: set `ndots:2` and verified via `kubectl exec -it pod -- dig example.com.`.',
         type: 'postmortem',
+        keywords: ['CoreDNS', '域名解析'],
+        anchors: ['ndots:5', 'ETIMEDOUT'],
+      });
+      expect(pmEntry.status).toBe('active');
+      expect(pmEntry.trustLevel).toBe('verified');
+
+      // Merge unions keywords and preserves ALL anchors verbatim on mutable Track 2 target
+      const target = await createMemory(vaultDir, {
+        id: 'lesson-dns-base',
+        title: 'CoreDNS timeout lesson',
+        content: 'Pod default `ndots:5` caused lookup storms.',
+        type: 'lesson',
         keywords: ['CoreDNS', '域名解析'],
         anchors: ['ndots:5', 'ETIMEDOUT'],
       });
@@ -1217,6 +1230,13 @@ describe('MemLoom Vault & Config', () => {
       expect(mergedPinned.anchors).toContain('base-anchor');
       expect(mergedPinned.anchors).toContain('pinned-anchor');
 
+      const unpinnedTarget2 = await createMemory(vaultDir, {
+        id: 'merge-target-unpinned-2',
+        title: 'Target Memory 2',
+        content: 'Base content 2.',
+        type: 'note',
+        anchors: ['base-anchor'],
+      });
       const supersededSource = await createMemory(vaultDir, {
         id: 'merge-source-superseded',
         title: 'Old Superseded Source',
@@ -1225,7 +1245,7 @@ describe('MemLoom Vault & Config', () => {
         anchors: ['stale-obsolete-anchor'],
       });
       const mergedAfterSuperseded = await mergeMemory(vaultDir, {
-        targetId: unpinnedTarget.id,
+        targetId: unpinnedTarget2.id,
         sourceMemoryId: supersededSource.id,
         content: 'Additional note.',
       });

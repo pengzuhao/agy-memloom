@@ -293,7 +293,8 @@ describe('Anti-Bloat Memory & Knowledge-Base Governance E2E', () => {
     try {
       const { entry: target } = await engine.save({
         title: 'Kubernetes Pod Eviction & Memory Limits',
-        content: 'Configure requests/limits accurately and tune GOMEMLIMIT for Go services.',
+        content:
+          'Symptom: Go pods hit OOMKilled (ExitCode 137) under peak load. Root cause: GOMEMLIMIT was unset. Fix: configure requests/limits accurately and tune `GOMEMLIMIT=1800MiB`, then verify pod stability.',
         type: 'postmortem',
         scope: 'project:infra',
         keywords: ['OOMKilled', '内存溢出', '容器崩溃', 'ExitCode137'],
@@ -635,7 +636,7 @@ describe('Anti-Bloat Memory & Knowledge-Base Governance E2E', () => {
         await engine.save({
           title: `Large Budget Runbook Item #${i + 1}`,
           summary: `Compact summary for budget_stress_token_cap runbook #${i + 1}.`,
-          content: `budget_stress_token_cap detailed runbook #${i + 1}: ${'Detailed troubleshooting step with commands and logs. '.repeat(35)}`,
+          content: `Symptom: timeout error under burst load on budget_stress_token_cap #${i + 1}. Fix: run \`kubectl describe pod\` and apply runbook: ${'Detailed troubleshooting step with commands and logs. '.repeat(35)}`,
           type: 'postmortem',
           scope: 'project:budget',
           keywords: ['budget_stress_token_cap'],

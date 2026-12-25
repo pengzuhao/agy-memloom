@@ -311,9 +311,9 @@ describe('3. Modular Consolidator & Atomic/Delta Procedural Synthesis', () => {
     const anchorB = 'SQLITE_BUSY_SNAPSHOT';
 
     await seedMemory(vault, {
-      id: 'postmortem-sqlite-lock-1',
+      id: 'lesson-sqlite-lock-1',
       title: 'SQLite Concurrent Write Lock Recovery',
-      type: 'postmortem',
+      type: 'lesson',
       scope: 'project:memloom',
       tags: ['sqlite', 'concurrency'],
       anchors: [anchorA],
@@ -332,9 +332,9 @@ describe('3. Modular Consolidator & Atomic/Delta Procedural Synthesis', () => {
     });
 
     await seedMemory(vault, {
-      id: 'postmortem-sqlite-lock-2',
+      id: 'lesson-sqlite-lock-2',
       title: 'SQLite Concurrent Write Lock Recovery',
-      type: 'postmortem',
+      type: 'lesson',
       scope: 'project:memloom',
       tags: ['sqlite', 'wal'],
       anchors: [anchorB],
@@ -368,8 +368,8 @@ describe('3. Modular Consolidator & Atomic/Delta Procedural Synthesis', () => {
     expect(mergeAction?.details?.mergeMode).toBe('delta_procedural');
     expect(Number(mergeAction?.details?.preservedAntiPatternsCount)).toBeGreaterThanOrEqual(2);
 
-    const target = await vault.get('postmortem-sqlite-lock-1');
-    const duplicate = await vault.get('postmortem-sqlite-lock-2');
+    const target = await vault.get('lesson-sqlite-lock-1');
+    const duplicate = await vault.get('lesson-sqlite-lock-2');
     expect(target?.status).toBe('active');
     expect(duplicate?.status).toBe('archived');
 

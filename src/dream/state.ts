@@ -273,6 +273,12 @@ export async function loadDreamState(vaultPath: string): Promise<DreamState> {
       state.lastSemanticQueue = sanitizeSemanticQueue(parsed.lastSemanticQueue);
     }
     if (
+      typeof parsed.lastScannedId === 'string' &&
+      parsed.lastScannedId.trim()
+    ) {
+      state.lastScannedId = parsed.lastScannedId.trim();
+    }
+    if (
       typeof parsed.lastReportSummary === 'string' &&
       parsed.lastReportSummary.trim()
     ) {
@@ -364,6 +370,7 @@ export async function saveDreamState(
     ...(Array.isArray(state.lastSemanticQueue)
       ? { lastSemanticQueue: sanitizeSemanticQueue(state.lastSemanticQueue) }
       : {}),
+    ...(state.lastScannedId ? { lastScannedId: state.lastScannedId } : {}),
     sessionsSinceLastDream: sessions,
     questionsSinceLastDream: questions,
     memoryChangesSinceLastDream: memoryChanges,

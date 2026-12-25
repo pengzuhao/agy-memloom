@@ -1137,7 +1137,8 @@ describe('Anti-Bloat Governance: Distiller Extraction & Fast/Slow Intake Routing
           },
           {
             title: 'Explicit Postmortem Fast Path',
-            content: 'Postmortem: fixed `SQLITE_BUSY` by enabling WAL mode.',
+            content:
+              'Symptom: concurrent writes failed with `SQLITE_BUSY` timeout error. Root cause: rollback journal lock contention. Fix: enabled WAL mode and verified under parallel load.',
             type: 'postmortem' as const,
             scope: 'project:memloom',
             tags: ['postmortem', 'sqlite'],

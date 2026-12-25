@@ -39,11 +39,14 @@ export {
 export {
   DEFAULT_MAX_INDEX_BYTES,
   DEFAULT_MAX_INDEX_LINES,
+  DEFAULT_MAX_OPS_INDEX_BYTES,
   buildMemoryMd,
+  compileOpsIndex,
   compileWikiPages,
   extractMemoryMdIds,
   mergeAnchors,
   scopeToWikiSlug,
+  type CompiledOpsIndexResult,
   type CompiledWikiPage,
   type MemoryMdBuildResult,
 } from './wiki-compiler.js';
@@ -52,12 +55,16 @@ export {
   cleanupDreamSnapshot,
   commitDreamChangesIfGitRepo,
   createPreDreamSnapshot,
+  detectMemoryHygieneIssues,
   isVaultGitRepo,
   restoreDreamSnapshot,
+  runPostDreamHygieneChecks,
   validatePostDreamVault,
   validateRawMemoryFrontmatter,
   type DreamSnapshot,
   type GitCommitDreamStats,
+  type MemoryHygieneFinding,
+  type PostDreamHygieneResult,
   type ValidatePostDreamOptions,
 } from './safety.js';
 

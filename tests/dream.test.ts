@@ -2468,9 +2468,9 @@ describe('Two-Stage 0-Token/Agent Funnel, Circuit Breakers & Unified Hook Switch
     const vault = await createTempVault();
     await seedMemory(vault, {
       id: 'pm-anchor-date-guard',
-      title: 'Quota Error Postmortem',
+      title: 'Quota Error Lesson',
       content: 'Yesterday prod failed with ERROR: today quota exceeded in C:\\Users\\dev\\projects\\memloom\\src\\service.ts.',
-      type: 'postmortem',
+      type: 'lesson',
       scope: 'global',
       anchors: ['ERROR: today quota exceeded'],
       createdAt: '2026-12-23T08:00:00.000Z',

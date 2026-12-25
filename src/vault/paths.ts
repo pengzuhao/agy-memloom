@@ -6,6 +6,20 @@ import type { MemoryStatus, MemoryType } from '../types.js';
 const VALID_ID_REGEX = /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,127}$/u;
 const MAX_ID_UTF8_BYTES = 180;
 
+const TYPE_ID_PREFIX: Record<MemoryType, string> = {
+  postmortem: 'pm',
+  rule: 'rule',
+  preference: 'pref',
+  decision: 'dec',
+  lesson: 'les',
+  fact: 'fact',
+  note: 'note',
+  source: 'src',
+  working: 'wrk',
+};
+
+const LESSONS_EXTERNAL_ID_RE = /^lessons:(L\d+|P\d+)$/i;
+
 /**
  * Convert a title or arbitrary string into a readable, filesystem-safe slug.
  * Preserves ASCII and Unicode/CJK letters & digits while stripping path/shell/URL-unsafe chars.
@@ -22,11 +36,38 @@ export function slugify(input: string, maxLength = 40): string {
   return trimmed || 'memory';
 }
 
-/** Generate a readable, collision-resistant memory ID safe for filenames and URLs. */
-export function generateMemoryId(title: string, type: MemoryType = 'note'): string {
-  const slug = slugify(title, 32);
+/** Convert a title into a compact pure-ASCII slug (<= `maxLength` chars) for short filenames/links. */
+export function asciiSlugify(input: string, maxLength = 20): string {
+  const normalized = input
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  return normalized.slice(0, maxLength).replace(/-+$/g, '');
+}
+
+/**
+ * Generate a compact, ASCII-only, collision-resistant memory ID safe for filenames and URLs.
+ * - If `externalId` matches `lessons:(L\d+|P\d+)`, returns deterministic compact ID (`pm-l076` / `pm-p003`).
+ * - Otherwise returns `<typePrefix>-<asciiSlug<=20>-<hash8>` (or `<typePrefix>-<hash8>` for non-ASCII titles).
+ */
+export function generateMemoryId(
+  title: string,
+  type: MemoryType = 'note',
+  externalId?: string
+): string {
+  if (typeof externalId === 'string') {
+    const lessonMatch = externalId.trim().match(LESSONS_EXTERNAL_ID_RE);
+    if (lessonMatch?.[1]) {
+      return `pm-${lessonMatch[1].toLowerCase()}`;
+    }
+  }
+  const prefix = TYPE_ID_PREFIX[type] ?? 'mem';
+  const slug = asciiSlugify(title, 20);
   const suffix = crypto.randomBytes(4).toString('hex');
-  return `${type}-${slug}-${suffix}`;
+  return slug ? `${prefix}-${slug}-${suffix}` : `${prefix}-${suffix}`;
 }
 
 /** Validate that a memory ID cannot cause path traversal or illegal filename errors. */

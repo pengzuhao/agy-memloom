@@ -65,6 +65,7 @@ describe('Wave 2 Retrieval Upgrade — Zero-Body Scan, 1-Hop Graph RRF, MMR & Du
         title: 'PgBouncer Transaction Pooling Guide',
         content: 'Configure max_prepared_statements = 200 in pgbouncer.ini for Prisma.',
         type: 'postmortem',
+        verbatim: true,
         scope: 'project:alpha',
         tags: ['postgresql', 'pgbouncer'],
         anchors: ['max_prepared_statements = 200'],
@@ -141,6 +142,7 @@ describe('Wave 2 Retrieval Upgrade — Zero-Body Scan, 1-Hop Graph RRF, MMR & Du
         content:
           'Raise THREAD_CAP=256 in runtime.toml to eliminate queuing delays under burst load.',
         type: 'postmortem',
+        verbatim: true,
         scope: 'project:alpha',
         tags: ['tuning'],
         anchors: ['THREAD_CAP=256'],
@@ -474,6 +476,7 @@ describe('Wave 2 Graph Externalization & Persisted Schema v4 Edges', () => {
         title: 'API Gateway Crash',
         content: 'Observed ERR_POOL_SATURATED during peak traffic.',
         type: 'postmortem',
+        verbatim: true,
         scope: 'project:edge',
         anchors: ['ERR_POOL_SATURATED'],
       });
@@ -568,6 +571,7 @@ describe('Wave 2 Split MCP Server — New Model Tools (memory_timeline, memory_f
         title: 'Timeline Event 2',
         content: 'Second deployment incident.',
         type: 'postmortem',
+        verbatim: true,
         scope: 'project:alpha',
         validFrom: '2026-02-10T00:00:00.000Z',
       });

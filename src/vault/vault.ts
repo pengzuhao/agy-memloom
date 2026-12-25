@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
@@ -15,6 +16,7 @@ import {
   MEMORY_STATUSES,
   MEMORY_TRUST_LEVELS,
   MEMORY_TYPES,
+  type ApproveInboxOptions,
   type CreateMemoryInput,
   type ListMemoriesFilter,
   type MemoryEntry,
@@ -51,6 +53,13 @@ import {
   generateMemoryId,
   toVaultRelativePosixPath,
 } from './paths.js';
+import {
+  computeNormalizedBodySha256,
+  isImmutableBodyMemory,
+  stripPrivateAndRedactSecrets,
+  stripPrivateBlocks,
+  validatePostmortemQuality,
+} from './quality.js';
 
 const TYPE_SET = new Set<string>(MEMORY_TYPES);
 const STATUS_SET = new Set<string>(MEMORY_STATUSES);
@@ -289,19 +298,18 @@ export async function createMemory(
     input.verified === true || FAST_PATH_TYPE_SET.has(type);
 
   // Fast/slow intake routing:
-  // - Explicit `status` always wins.
+  // - Explicit `status` always wins (unless postmortem quality gate auto-stages to inbox).
   // - Explicit `verified: false` (with omitted status) routes to slow-path `inbox` + `auto`.
   // - `verified: true` or fast-path types (`rule`/`preference`/`postmortem`, when not `untrusted`)
-  //   go straight to `active` + `verified`.
-  // - Otherwise direct vault creation defaults to `active`.
-  const status: MemoryStatus =
+  //   default to `verified`; non-fast-path types default to `auto` unless explicitly verified.
+  let status: MemoryStatus =
     input.status !== undefined
       ? assertValidStatus(input.status)
       : input.verified === false
         ? 'inbox'
         : 'active';
 
-  const trustLevel: MemoryTrustLevel =
+  let trustLevel: MemoryTrustLevel =
     explicitTrust !== undefined
       ? explicitTrust
       : input.verified === true
@@ -310,11 +318,56 @@ export async function createMemory(
           ? 'auto'
           : isFastPath
             ? 'verified'
-            : 'verified';
+            : 'auto';
 
+  const verbatim = input.verbatim === true;
   const scope = (input.scope?.trim() || config.defaultScope || 'global');
   const tags = normalizeTags(input.tags);
   const confidence = clampConfidence(input.confidence, 1);
+
+  const sanitizedBody = verbatim
+    ? stripPrivateBlocks(input.content).content
+    : stripPrivateAndRedactSecrets(input.content).content;
+  const normalizedContent = sanitizedBody.replace(/\r\n/g, '\n').trimEnd();
+  const checksum = computeNormalizedBodySha256(normalizedContent);
+
+  const keywords =
+    input.keywords !== undefined || input.aliases !== undefined
+      ? normalizeKeywords(input.keywords, input.aliases)
+      : extractBilingualKeywords(title, normalizedContent, tags);
+  const anchors =
+    input.anchors !== undefined
+      ? normalizeAnchors(input.anchors)
+      : extractHardAnchors(title, normalizedContent);
+
+  let needsReview = input.needsReview === true;
+  let reviewReason = input.reviewReason?.trim() || undefined;
+  let lintWarnings = Array.isArray(input.lintWarnings)
+    ? input.lintWarnings.map((w) => w.replace(/[\r\n]+/g, ' ').trim()).filter(Boolean)
+    : [];
+
+  // Quality gate for non-verbatim postmortems: auto-stage incomplete entries to inbox
+  if (type === 'postmortem' && !verbatim) {
+    const quality = validatePostmortemQuality({
+      title,
+      content: normalizedContent,
+      anchors,
+      type,
+    });
+    if (!quality.ok) {
+      if (status === 'active' || status === 'inbox') {
+        status = 'inbox';
+      }
+      trustLevel = explicitTrust === 'untrusted' ? 'untrusted' : 'auto';
+      needsReview = true;
+      reviewReason = reviewReason
+        ? reviewReason.includes('schema-incomplete')
+          ? reviewReason
+          : `${reviewReason}; schema-incomplete`
+        : 'schema-incomplete';
+      lintWarnings = Array.from(new Set([...lintWarnings, ...quality.errors]));
+    }
+  }
 
   let id: string;
   if (input.id !== undefined) {
@@ -325,7 +378,15 @@ export async function createMemory(
     }
     id = input.id;
   } else {
-    id = generateMemoryId(title, type);
+    const candidateId = generateMemoryId(
+      title,
+      type,
+      input.externalId ?? input.source?.ref
+    );
+    const existingWithId = await getMemory(paths.root, candidateId);
+    id = existingWithId
+      ? `${candidateId}-${crypto.randomBytes(2).toString('hex')}`
+      : candidateId;
   }
 
   const now = new Date().toISOString();
@@ -362,16 +423,6 @@ export async function createMemory(
     }
   }
 
-  const normalizedContent = input.content.replace(/\r\n/g, '\n').trimEnd();
-  const keywords =
-    input.keywords !== undefined || input.aliases !== undefined
-      ? normalizeKeywords(input.keywords, input.aliases)
-      : extractBilingualKeywords(title, normalizedContent, tags);
-  const anchors =
-    input.anchors !== undefined
-      ? normalizeAnchors(input.anchors)
-      : extractHardAnchors(title, normalizedContent);
-
   const entry: MemoryEntry = {
     id,
     title,
@@ -387,6 +438,7 @@ export async function createMemory(
     recordedAt,
     trustLevel,
     accessCount: 0,
+    checksum,
     filePath: relPath,
   };
 
@@ -399,14 +451,32 @@ export async function createMemory(
   if (pinned) {
     entry.pinned = true;
   }
+  if (verbatim) {
+    entry.verbatim = true;
+  }
+  if (input.env?.trim()) {
+    entry.env = input.env.trim();
+  }
+  if (input.symptom?.trim()) {
+    entry.symptom = input.symptom.trim();
+  }
+  if (input.verifiedProof?.trim()) {
+    entry.verifiedProof = input.verifiedProof.trim();
+  }
+  if (input.sourceRelPath?.trim()) {
+    entry.sourceRelPath = input.sourceRelPath.trim();
+  }
+  if (lintWarnings.length > 0) {
+    entry.lintWarnings = lintWarnings;
+  }
   if (expiresAt) {
     entry.expiresAt = expiresAt;
   }
-  if (input.needsReview === true) {
+  if (needsReview) {
     entry.needsReview = true;
   }
-  if (input.reviewReason?.trim()) {
-    entry.reviewReason = input.reviewReason.trim();
+  if (reviewReason) {
+    entry.reviewReason = reviewReason;
   }
 
   if (input.validTo?.trim()) {
@@ -414,7 +484,12 @@ export async function createMemory(
   }
 
   if (input.summary?.trim()) {
-    entry.summary = input.summary.trim();
+    const cleanSummary = verbatim
+      ? stripPrivateBlocks(input.summary.trim()).content.trim()
+      : stripPrivateAndRedactSecrets(input.summary.trim()).content.trim();
+    if (cleanSummary) {
+      entry.summary = cleanSummary;
+    }
   }
   if (input.supersedes) {
     assertValidMemoryId(input.supersedes);
@@ -552,13 +627,31 @@ export async function updateMemory(
   const oldAbsPath = await assertSafeVaultTarget(paths.root, existing.filePath);
   const nextAbsPath = await assertSafeVaultTarget(paths.root, nextRelPath);
 
+  const nextVerbatim =
+    input.verbatim !== undefined ? input.verbatim === true : existing.verbatim === true;
+
+  const nextContent =
+    input.content !== undefined
+      ? (nextVerbatim
+          ? stripPrivateBlocks(input.content).content
+          : stripPrivateAndRedactSecrets(input.content).content
+        )
+          .replace(/\r\n/g, '\n')
+          .trimEnd()
+      : existing.content;
+
+  const nextChecksum =
+    input.content !== undefined
+      ? computeNormalizedBodySha256(nextContent)
+      : input.checksum !== undefined
+        ? input.checksum.trim() || computeNormalizedBodySha256(nextContent)
+        : existing.checksum ?? computeNormalizedBodySha256(nextContent);
+
   const updated: MemoryEntry = {
     ...existing,
     title: nextTitle,
-    content:
-      input.content !== undefined
-        ? input.content.replace(/\r\n/g, '\n').trimEnd()
-        : existing.content,
+    content: nextContent,
+    checksum: nextChecksum,
     type: nextType,
     status: nextStatus,
     scope: input.scope !== undefined ? input.scope.trim() || 'global' : existing.scope,
@@ -570,6 +663,56 @@ export async function updateMemory(
     updatedAt: new Date().toISOString(),
     filePath: nextRelPath,
   };
+
+  if (input.verbatim !== undefined) {
+    if (input.verbatim) {
+      updated.verbatim = true;
+    } else {
+      delete updated.verbatim;
+    }
+  }
+  if (input.env !== undefined) {
+    const trimmed = input.env.trim();
+    if (trimmed) {
+      updated.env = trimmed;
+    } else {
+      delete updated.env;
+    }
+  }
+  if (input.symptom !== undefined) {
+    const trimmed = input.symptom.trim();
+    if (trimmed) {
+      updated.symptom = trimmed;
+    } else {
+      delete updated.symptom;
+    }
+  }
+  if (input.verifiedProof !== undefined) {
+    const trimmed = input.verifiedProof.trim();
+    if (trimmed) {
+      updated.verifiedProof = trimmed;
+    } else {
+      delete updated.verifiedProof;
+    }
+  }
+  if (input.sourceRelPath !== undefined) {
+    const trimmed = input.sourceRelPath.trim();
+    if (trimmed) {
+      updated.sourceRelPath = trimmed;
+    } else {
+      delete updated.sourceRelPath;
+    }
+  }
+  if (input.lintWarnings !== undefined) {
+    const cleaned = input.lintWarnings
+      .map((w) => w.replace(/[\r\n]+/g, ' ').trim())
+      .filter(Boolean);
+    if (cleaned.length > 0) {
+      updated.lintWarnings = cleaned;
+    } else {
+      delete updated.lintWarnings;
+    }
+  }
 
   if (input.summary !== undefined) {
     const trimmed = input.summary.trim();
@@ -693,11 +836,14 @@ export async function updateMemory(
 /**
  * Approve a staged inbox memory: transitions status from `inbox` to `active`
  * and moves the file from `inbox/` to `memories/` (or `sources/` for `source` type).
+ *
+ * When `options?.batch === true` and `options?.trustLevel` is not explicitly provided,
+ * keeps `trustLevel: 'auto'` so bulk-approve never mints `'verified'` authority.
  */
 export async function approveInboxMemory(
   vaultPath: string,
   id: string,
-  overrides?: Omit<UpdateMemoryInput, 'status'>
+  options?: ApproveInboxOptions
 ): Promise<MemoryEntry> {
   assertValidMemoryId(id);
   const existing = await getMemory(vaultPath, id);
@@ -709,20 +855,28 @@ export async function approveInboxMemory(
       `Memory "${id}" has status "${existing.status}" and is not in the inbox.`
     );
   }
-  const finalType = overrides?.type ?? existing.type;
+  const { batch, ...overrides } = options ?? {};
+  const finalType = overrides.type ?? existing.type;
   const shouldClearExpiresAt =
-    overrides?.expiresAt === undefined &&
-    overrides?.ttlDays === undefined &&
+    overrides.expiresAt === undefined &&
+    overrides.ttlDays === undefined &&
     finalType !== 'working';
+
+  const resolvedTrustLevel: MemoryTrustLevel =
+    overrides.trustLevel !== undefined
+      ? overrides.trustLevel
+      : batch === true
+        ? 'auto'
+        : 'verified';
 
   return updateMemory(vaultPath, id, {
     ...overrides,
     status: 'active',
-    trustLevel: overrides?.trustLevel ?? 'verified',
+    trustLevel: resolvedTrustLevel,
     ...(shouldClearExpiresAt ? { expiresAt: null } : {}),
-    needsReview: overrides?.needsReview ?? false,
+    needsReview: overrides.needsReview ?? false,
     reviewReason:
-      overrides?.reviewReason !== undefined ? overrides.reviewReason : null,
+      overrides.reviewReason !== undefined ? overrides.reviewReason : null,
   });
 }
 
@@ -791,6 +945,16 @@ export async function mergeMemory(
   const strategy = input.strategy ?? 'append';
   const separator = input.separator ?? '\n\n---\n\n';
   const incomingBody = input.content.replace(/\r\n/g, '\n').trim();
+
+  // Hard verbatim barrier: never allow replace or body mutation on postmortem/rule/verbatim/pinned targets
+  if (
+    isImmutableBodyMemory(target) &&
+    (strategy === 'replace' || incomingBody.length > 0)
+  ) {
+    throw new Error(
+      `Immutable verbatim barrier: refusing to mutate body of memory "${target.id}" (type=${target.type}, verbatim=${Boolean(target.verbatim)}, pinned=${Boolean(target.pinned)}). Use supersedeMemory or flag needsReview instead.`
+    );
+  }
 
   let provenanceLine = '';
   if (input.source) {
@@ -945,6 +1109,7 @@ export async function supersedeMemory(
       scope: input.replacement.scope ?? oldEntry.scope,
       tags: input.replacement.tags ?? oldEntry.tags,
       status: input.replacement.status ?? 'active',
+      trustLevel: input.replacement.trustLevel ?? oldEntry.trustLevel,
       supersedes: oldEntry.id,
       validFrom: input.replacement.validFrom ?? effectiveAt,
     });
@@ -1093,9 +1258,9 @@ export class Vault {
 
   approve(
     id: string,
-    overrides?: Omit<UpdateMemoryInput, 'status'>
+    options?: ApproveInboxOptions
   ): Promise<MemoryEntry> {
-    return approveInboxMemory(this.root, id, overrides);
+    return approveInboxMemory(this.root, id, options);
   }
 
   reject(

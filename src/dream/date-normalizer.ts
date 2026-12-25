@@ -1,3 +1,6 @@
+import type { MemoryEntry } from '../types.js';
+import { isImmutableBodyMemory } from '../vault/quality.js';
+
 /** Single relative-to-absolute date normalization replacement. */
 export interface DateNormalizationReplacement {
   original: string;
@@ -673,9 +676,19 @@ function normalizeProseSegment(
 export function normalizeRelativeDates(
   content: string,
   anchorTimestamp: string | Date,
-  options?: { protectedStrings?: readonly string[] }
+  options?: {
+    protectedStrings?: readonly string[];
+    verbatim?: boolean;
+    entry?: Pick<MemoryEntry, 'type' | 'verbatim' | 'pinned'>;
+  }
 ): DateNormalizationResult {
   if (!content) {
+    return { content, changed: false, replacements: [] };
+  }
+  if (
+    options?.verbatim === true ||
+    (options?.entry && isImmutableBodyMemory(options.entry))
+  ) {
     return { content, changed: false, replacements: [] };
   }
 
@@ -703,7 +716,11 @@ export function normalizeRelativeDates(
 export function hasUnnormalizedRelativeDates(
   content: string,
   anchorTimestamp: string | Date,
-  options?: { protectedStrings?: readonly string[] }
+  options?: {
+    protectedStrings?: readonly string[];
+    verbatim?: boolean;
+    entry?: Pick<MemoryEntry, 'type' | 'verbatim' | 'pinned'>;
+  }
 ): boolean {
   return normalizeRelativeDates(content, anchorTimestamp, options).changed;
 }

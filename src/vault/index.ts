@@ -1,4 +1,5 @@
 export {
+  asciiSlugify,
   assertSafeVaultTarget,
   assertValidMemoryId,
   atomicWriteFile,
@@ -9,6 +10,18 @@ export {
   slugify,
   toVaultRelativePosixPath,
 } from './paths.js';
+
+export {
+  computeNormalizedBodySha256,
+  findDeadLocalFileLinks,
+  isImmutableBodyMemory,
+  stripPrivateAndRedactSecrets,
+  stripPrivateBlocks,
+  validatePostmortemQuality,
+  type PostmortemQualityInput,
+  type PostmortemQualityResult,
+  type RedactionResult,
+} from './quality.js';
 
 export {
   extractBilingualKeywords,

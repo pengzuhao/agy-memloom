@@ -14,8 +14,10 @@ import {
   type MemoryEntry,
 } from '../types.js';
 import {
+  findDeadLocalFileLinks,
   isValidIsoTimestamp,
   parseMemoryMarkdown,
+  updateMemory,
   validateMemoryFrontmatter,
 } from '../vault/index.js';
 import {
@@ -62,6 +64,131 @@ export interface GitCommitDreamStats {
   mergesApplied: number;
   expiredArchived: number;
   wikiPagesCount: number;
+}
+
+export interface MemoryHygieneFinding {
+  memoryId: string;
+  filePath: string;
+  reviewReason: 'dead-file-link' | 'truncated-content' | 'truncated-content; dead-file-link';
+  deadFileLinks: string[];
+  truncatedMarkers: string[];
+  flagged: boolean;
+}
+
+export interface PostDreamHygieneResult {
+  checkedCount: number;
+  findings: MemoryHygieneFinding[];
+}
+
+const TRUNCATED_BYTES_RE = /<truncated\s+\d+\s+bytes?>/gi;
+
+/** Detect dead local `file:///` links and `<truncated N bytes>` markers in a memory body. */
+export function detectMemoryHygieneIssues(content: string): {
+  deadFileLinks: string[];
+  truncatedMarkers: string[];
+} {
+  if (!content) {
+    return { deadFileLinks: [], truncatedMarkers: [] };
+  }
+  const deadFileLinks = findDeadLocalFileLinks(content);
+  const truncatedMarkers: string[] = [];
+  TRUNCATED_BYTES_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = TRUNCATED_BYTES_RE.exec(content)) !== null) {
+    if (match[0] && !truncatedMarkers.includes(match[0])) {
+      truncatedMarkers.push(match[0]);
+    }
+  }
+  return { deadFileLinks, truncatedMarkers };
+}
+
+/**
+ * Post-Dream hygiene patrol: scans active memories for dead local `file:///` links
+ * (`reviewReason: 'dead-file-link'`) and `<truncated N bytes>` artifacts
+ * (`reviewReason: 'truncated-content'`). Non-destructively flags `needsReview: true`
+ * on frontmatter only (NEVER mutates memory body or checksum).
+ */
+export async function runPostDreamHygieneChecks(
+  vaultRoot: string,
+  options?: {
+    dryRun?: boolean;
+    entries?: MemoryEntry[];
+    onMemoryUpdated?: (entry: MemoryEntry) => Promise<void> | void;
+  }
+): Promise<PostDreamHygieneResult> {
+  const dryRun = Boolean(options?.dryRun);
+  let activeEntries: MemoryEntry[];
+
+  if (Array.isArray(options?.entries)) {
+    activeEntries = options.entries.filter((e) => e.status === 'active');
+  } else {
+    const paths = resolveVaultPaths(vaultRoot);
+    const relFiles: string[] = [];
+    for (const sub of ['memories', 'sources']) {
+      await collectRelMarkdownFiles(paths.root, sub, relFiles);
+    }
+    activeEntries = [];
+    for (const rel of relFiles) {
+      try {
+        const raw = await fs.readFile(path.join(paths.root, rel), 'utf8');
+        const parsed = parseMemoryMarkdown(raw, rel);
+        if (parsed.status === 'active') {
+          activeEntries.push(parsed);
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  const findings: MemoryHygieneFinding[] = [];
+
+  for (const entry of activeEntries) {
+    const { deadFileLinks, truncatedMarkers } = detectMemoryHygieneIssues(entry.content);
+    if (deadFileLinks.length === 0 && truncatedMarkers.length === 0) {
+      continue;
+    }
+
+    const reviewReason: MemoryHygieneFinding['reviewReason'] =
+      truncatedMarkers.length > 0 && deadFileLinks.length > 0
+        ? 'truncated-content; dead-file-link'
+        : truncatedMarkers.length > 0
+          ? 'truncated-content'
+          : 'dead-file-link';
+
+    let flagged = false;
+    if (!dryRun) {
+      const alreadyFlagged =
+        entry.needsReview === true &&
+        Boolean(entry.reviewReason?.includes(reviewReason));
+      if (!alreadyFlagged) {
+        try {
+          const updated = await updateMemory(vaultRoot, entry.id, {
+            needsReview: true,
+            reviewReason,
+          });
+          flagged = true;
+          await options?.onMemoryUpdated?.(updated);
+        } catch {
+          flagged = false;
+        }
+      }
+    }
+
+    findings.push({
+      memoryId: entry.id,
+      filePath: entry.filePath,
+      reviewReason,
+      deadFileLinks,
+      truncatedMarkers,
+      flagged,
+    });
+  }
+
+  return {
+    checkedCount: activeEntries.length,
+    findings,
+  };
 }
 
 async function pathExists(targetPath: string): Promise<boolean> {
@@ -231,11 +358,28 @@ export function validateRawMemoryFrontmatter(
   if (data.pinned !== undefined && typeof data.pinned !== 'boolean') {
     errors.push('Frontmatter "pinned" must be a boolean');
   }
+  if (data.verbatim !== undefined && typeof data.verbatim !== 'boolean') {
+    errors.push('Frontmatter "verbatim" must be a boolean');
+  }
   if (data.needsReview !== undefined && typeof data.needsReview !== 'boolean') {
     errors.push('Frontmatter "needsReview" must be a boolean');
   }
   if (data.reviewReason !== undefined && typeof data.reviewReason !== 'string') {
     errors.push('Frontmatter "reviewReason" must be a string');
+  }
+  if (data.lintWarnings !== undefined && !isStringArray(data.lintWarnings)) {
+    errors.push('Frontmatter "lintWarnings" must be an array of strings');
+  }
+  for (const strField of [
+    'checksum',
+    'env',
+    'symptom',
+    'verifiedProof',
+    'sourceRelPath',
+  ] as const) {
+    if (data[strField] !== undefined && typeof data[strField] !== 'string') {
+      errors.push(`Frontmatter "${strField}" must be a string`);
+    }
   }
   if (
     data.accessCount !== undefined &&

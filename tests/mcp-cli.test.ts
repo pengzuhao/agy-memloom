@@ -2398,7 +2398,7 @@ describe('CLI binary v2.1 smoke test', () => {
       'add',
       'CLI Governance Postmortem',
       '--content',
-      'Redis cluster failover caused ECONNRESET spikes.',
+      'Symptom: Redis cluster failover caused ECONNRESET spikes. Root cause: stale slot cache. Fix: enabled reconnect refresh and verified with `redis-cli --cluster check`.',
       '--type',
       'postmortem',
       '--scope',

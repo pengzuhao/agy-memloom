@@ -3,11 +3,23 @@ import type { MemoryEntry, MemoryTrustLevel, MemoryType } from '../types.js';
 
 export const DEFAULT_MAX_INDEX_LINES = 200;
 export const DEFAULT_MAX_INDEX_BYTES = 4_608;
+export const DEFAULT_MAX_OPS_INDEX_BYTES = 40_960;
 
 /** Result of compiling `<vault>/MEMORY.md`. */
 export interface MemoryMdBuildResult {
   content: string;
   lineCount: number;
+  byteLength: number;
+  includedCount: number;
+  omittedCount: number;
+  includedIds: string[];
+}
+
+/** Result of compiling `<vault>/wiki/ops-index.md` (Track 1 verified postmortems & rules). */
+export interface CompiledOpsIndexResult {
+  slug: string;
+  filePath: string;
+  content: string;
   byteLength: number;
   includedCount: number;
   omittedCount: number;
@@ -352,6 +364,13 @@ export function buildMemoryMd(
     `> Compiled by MemLoom Dream on ${dateLabel} · Active memories: ${totalActive}. Use \`memory_search\` or \`memory_get\` for full details.`,
   ];
 
+  // Explicit 1-line link to compiled ops-index.md / MCP resource memloom://ops-index
+  if (maxContentLines >= 8 && maxBytes >= 380) {
+    headerLines.push(
+      '> Ops Index: [wiki/ops-index.md](wiki/ops-index.md) (`memloom://ops-index`) — verified postmortems & rules'
+    );
+  }
+
   const headerBytes = utf8Bytes(headerLines.join('\n'));
 
   // Optional compact wiki footer line (takes 3 lines: blank + heading + links)
@@ -569,69 +588,172 @@ const WIKI_GROUPS: WikiSectionGroup[] = [
   { heading: 'Working Context', types: ['working'] },
 ];
 
-function renderWikiEntryBlock(entry: MemoryEntry): string[] {
-  const lines: string[] = [];
-  const title = collapseOneLine(entry.title, 100);
-  const updatedDate = toIsoDate(entry.updatedAt);
-  const validFromDate = toIsoDate(entry.validFrom);
-  const metaParts: string[] = [`[\`${entry.id}\`](../${entry.filePath})`];
-  if (entry.pinned) {
-    metaParts.push('pinned');
-  }
-  if (entry.needsReview) {
-    metaParts.push('needs-review');
-  }
-  if (validFromDate && validFromDate !== updatedDate) {
-    metaParts.push(`valid from ${validFromDate}`);
-  }
-  if (updatedDate) {
-    metaParts.push(`updated ${updatedDate}`);
-  }
-  if (entry.tags.length > 0) {
-    metaParts.push(`tags: ${entry.tags.map((t) => `\`${t}\``).join(', ')}`);
-  }
-  if (entry.supersedes) {
-    metaParts.push(`supersedes \`${entry.supersedes}\``);
-  }
+function escapeTableCell(text: string): string {
+  return text.replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ').trim();
+}
 
-  lines.push(`### ${title}`);
-  lines.push('');
-  lines.push(`- ${metaParts.join(' · ')}`);
+function buildOpsSymptomCell(entry: MemoryEntry, maxChars = 150): string {
+  const baseRaw = entry.symptom?.trim()
+    ? entry.symptom.trim()
+    : entry.summary?.trim() && !isSummaryRepeatingTitle(entry.title, entry.summary)
+      ? `${entry.title} — ${entry.summary.trim()}`
+      : entry.title;
 
-  const summary = entry.summary?.trim();
-  if (summary) {
-    lines.push(`- **Summary**: ${collapseOneLine(summary, 240)}`);
-  }
-
-  // Deterministically preserve ALL hard technical anchors verbatim (never truncated)
+  let text = collapseOneLine(baseRaw, maxChars);
   const anchors = mergeAnchors(entry.anchors);
-  if (anchors.length > 0) {
-    lines.push('- **Anchors**:');
+  if (anchors.length > 0 && text.length < maxChars - 10) {
+    const missingAnchors: string[] = [];
     for (const anchor of anchors) {
-      lines.push(`  - ${formatVerbatimInlineCode(anchor)}`);
+      if (text.includes(anchor)) continue;
+      missingAnchors.push(anchor);
+      if (missingAnchors.length >= 3) break;
     }
-  }
-
-  // Include concise body excerpt (strip fenced mermaid if any ever existed in user data)
-  const sanitizedBody = entry.content
-    .replace(/```mermaid[\s\S]*?```/gi, '[diagram omitted]')
-    .trim();
-  if (sanitizedBody) {
-    const excerptLines = sanitizedBody
-      .split('\n')
-      .map((l) => l.trimEnd())
-      .filter((l) => l.length > 0)
-      .slice(0, 6);
-    if (excerptLines.length > 0) {
-      lines.push('');
-      for (const excerptLine of excerptLines) {
-        lines.push(`> ${excerptLine}`);
+    if (missingAnchors.length > 0) {
+      const suffix = ` [${missingAnchors.join(', ')}]`;
+      if (text.length + suffix.length <= maxChars) {
+        text = `${text}${suffix}`;
+      } else {
+        const room = maxChars - text.length - 4;
+        if (room > 8) {
+          text = `${text} [${missingAnchors.join(', ').slice(0, room).trimEnd()}…]`;
+        }
       }
     }
   }
+  return escapeTableCell(collapseOneLine(text, maxChars));
+}
 
-  lines.push('');
-  return lines;
+/**
+ * Compile `<vault>/wiki/ops-index.md` (`<= 40 KB` UTF-8) as a scannable dense pipe table
+ * strictly filtered to Track 1 verified operational knowledge:
+ * `status === 'active' && trustLevel === 'verified' && (type === 'postmortem' || type === 'rule')`.
+ * Zero `preference`, `fact`, `decision`, `note`, `working`, or unverified chatter.
+ */
+export function compileOpsIndex(
+  memories: MemoryEntry[],
+  options?: {
+    generatedAt?: string;
+    maxBytes?: number;
+  }
+): CompiledOpsIndexResult {
+  const dateLabel = toIsoDate(options?.generatedAt ?? new Date().toISOString());
+  const maxBytes = Math.max(
+    256,
+    Math.floor(options?.maxBytes ?? DEFAULT_MAX_OPS_INDEX_BYTES)
+  );
+
+  const eligible = sortMemoriesByImportance(
+    memories.filter(
+      (entry) =>
+        entry.status === 'active' &&
+        entry.trustLevel === 'verified' &&
+        (entry.type === 'postmortem' || entry.type === 'rule')
+    )
+  );
+
+  const headerLines = [
+    '# MemLoom Ops Index',
+    '',
+    `> Compiled by MemLoom Dream on ${dateLabel} · Verified postmortems & rules: ${eligible.length} · MCP: \`memloom://ops-index\` · [Back to MEMORY.md](../MEMORY.md)`,
+    '',
+  ];
+
+  if (eligible.length === 0) {
+    const content = `${headerLines.join('\n')}_No active verified postmortem or rule entries yet._\n`;
+    return {
+      slug: 'ops-index',
+      filePath: 'wiki/ops-index.md',
+      content,
+      byteLength: utf8Bytes(content),
+      includedCount: 0,
+      omittedCount: 0,
+      includedIds: [],
+    };
+  }
+
+  const tableHeader = [
+    '| ID | 症状/关键锚点 | 环境 | 路径 |',
+    '| --- | --- | --- | --- |',
+  ];
+
+  const lines: string[] = [...headerLines, ...tableHeader];
+  const reserveFooterBytes =
+    utf8Bytes(`\n\n... (+${eligible.length} more ops entries — use memory_search)\n`) + 16;
+  let usedBytes = utf8Bytes(lines.join('\n')) + 1;
+  const includedIds: string[] = [];
+
+  for (const entry of eligible) {
+    const safeId = escapeTableCell(entry.id);
+    const symptomCell = buildOpsSymptomCell(entry, 150);
+    const envCell = escapeTableCell(
+      collapseOneLine(entry.env?.trim() || entry.scope || 'global', 36)
+    );
+    const safePath = sanitizeIndexPath(entry.filePath);
+    const pathLabel = entry.sourceRelPath?.trim()
+      ? escapeTableCell(collapseOneLine(entry.sourceRelPath.trim(), 48))
+      : safePath;
+    const row = `| \`${safeId}\` | ${symptomCell} | ${envCell} | [${pathLabel}](../${safePath}) |`;
+    const rowBytes = utf8Bytes(row) + 1;
+    if (usedBytes + rowBytes + reserveFooterBytes > maxBytes) {
+      break;
+    }
+    lines.push(row);
+    usedBytes += rowBytes;
+    includedIds.push(entry.id);
+  }
+
+  const omittedCount = Math.max(0, eligible.length - includedIds.length);
+  if (omittedCount > 0) {
+    lines.push('', `... (+${omittedCount} more ops entries — use memory_search)`);
+  }
+
+  let content = `${lines.join('\n')}\n`;
+  if (utf8Bytes(content) > maxBytes) {
+    content = truncateUtf8ToBytes(content, maxBytes);
+  }
+
+  return {
+    slug: 'ops-index',
+    filePath: 'wiki/ops-index.md',
+    content,
+    byteLength: utf8Bytes(content),
+    includedCount: includedIds.length,
+    omittedCount,
+    includedIds,
+  };
+}
+
+function renderWikiTableRow(entry: MemoryEntry): string {
+  const safePath = sanitizeIndexPath(entry.filePath);
+  const idCell = `[\`${escapeTableCell(entry.id)}\`](../${safePath})`;
+
+  const title = escapeTableCell(collapseOneLine(entry.title, 80));
+  const rawSummary = entry.symptom?.trim() || entry.summary?.trim() || '';
+  const summaryClean = rawSummary
+    ? escapeTableCell(collapseOneLine(rawSummary, 100))
+    : '';
+  const badges: string[] = [];
+  if (entry.pinned) badges.push('pinned');
+  if (entry.needsReview) badges.push('review');
+  if (entry.env?.trim()) badges.push(escapeTableCell(entry.env.trim()));
+  const badgePrefix = badges.length > 0 ? ` _(${badges.join(', ')})_` : '';
+  const titleSummaryCell =
+    summaryClean && !isSummaryRepeatingTitle(entry.title, summaryClean)
+      ? `**${title}**${badgePrefix} — ${summaryClean}`
+      : `**${title}**${badgePrefix}`;
+
+  // Deterministically preserve ALL hard technical anchors verbatim (never truncated)
+  const anchors = mergeAnchors(entry.anchors);
+  const anchorsCell =
+    anchors.length > 0
+      ? anchors.map((a) => escapeTableCell(formatVerbatimInlineCode(a))).join(' · ')
+      : entry.tags.length > 0
+        ? entry.tags.slice(0, 4).map((t) => `\`${escapeTableCell(t)}\``).join(' ')
+        : '—';
+
+  const updatedCell = toIsoDate(entry.updatedAt) || '—';
+
+  return `| ${idCell} | ${titleSummaryCell} | ${anchorsCell} | ${updatedCell} |`;
 }
 
 /**
@@ -709,10 +831,16 @@ export function compileWikiPages(
       const groupEntries = entries.filter((e) => group.types.includes(e.type));
       if (groupEntries.length === 0) continue;
 
-      lines.push(`## ${group.heading} (${groupEntries.length})`, '');
+      lines.push(
+        `## ${group.heading} (${groupEntries.length})`,
+        '',
+        '| ID | Title & Summary | Anchors / Tags | Updated |',
+        '| --- | --- | --- | --- |'
+      );
       for (const entry of groupEntries) {
-        lines.push(...renderWikiEntryBlock(entry));
+        lines.push(renderWikiTableRow(entry));
       }
+      lines.push('');
     }
 
     // Cross-links to sibling scope wiki pages

@@ -254,8 +254,8 @@ export function validateMemoryFrontmatter(
     }
   }
 
-  // Optional string-array fields: keywords, aliases, anchors
-  for (const listField of ['keywords', 'aliases', 'anchors'] as const) {
+  // Optional string-array fields: keywords, aliases, anchors, lintWarnings
+  for (const listField of ['keywords', 'aliases', 'anchors', 'lintWarnings'] as const) {
     if (data[listField] !== undefined) {
       if (
         !Array.isArray(data[listField]) ||
@@ -274,15 +274,23 @@ export function validateMemoryFrontmatter(
     }
   }
 
-  // Optional booleans: pinned, needsReview
-  for (const boolField of ['pinned', 'needsReview'] as const) {
+  // Optional booleans: pinned, needsReview, verbatim
+  for (const boolField of ['pinned', 'needsReview', 'verbatim'] as const) {
     if (data[boolField] !== undefined && typeof data[boolField] !== 'boolean') {
       errors.push(`Field "${boolField}" must be a boolean when present.`);
     }
   }
 
-  // Optional strings: summary, reviewReason
-  for (const strField of ['summary', 'reviewReason'] as const) {
+  // Optional strings: summary, reviewReason, checksum, env, symptom, verifiedProof, sourceRelPath
+  for (const strField of [
+    'summary',
+    'reviewReason',
+    'checksum',
+    'env',
+    'symptom',
+    'verifiedProof',
+    'sourceRelPath',
+  ] as const) {
     if (data[strField] !== undefined && typeof data[strField] !== 'string') {
       errors.push(`Field "${strField}" must be a string when present.`);
     }
@@ -388,6 +396,32 @@ export function serializeMemoryMarkdown(entry: MemoryEntry): string {
   }
   if (entry.pinned === true) {
     frontmatter.pinned = true;
+  }
+  if (entry.verbatim === true) {
+    frontmatter.verbatim = true;
+  }
+  if (entry.checksum && entry.checksum.trim()) {
+    frontmatter.checksum = entry.checksum.trim();
+  }
+  if (entry.env && entry.env.trim()) {
+    frontmatter.env = entry.env.trim();
+  }
+  if (entry.symptom && entry.symptom.trim()) {
+    frontmatter.symptom = entry.symptom.trim();
+  }
+  if (entry.verifiedProof && entry.verifiedProof.trim()) {
+    frontmatter.verifiedProof = entry.verifiedProof.trim();
+  }
+  if (entry.sourceRelPath && entry.sourceRelPath.trim()) {
+    frontmatter.sourceRelPath = entry.sourceRelPath.trim();
+  }
+  if (Array.isArray(entry.lintWarnings) && entry.lintWarnings.length > 0) {
+    const cleanedWarnings = entry.lintWarnings
+      .map((w) => w.replace(/[\r\n]+/g, ' ').trim())
+      .filter(Boolean);
+    if (cleanedWarnings.length > 0) {
+      frontmatter.lintWarnings = cleanedWarnings;
+    }
   }
   if (entry.expiresAt && entry.expiresAt.trim()) {
     frontmatter.expiresAt = entry.expiresAt.trim();
@@ -553,6 +587,34 @@ export function parseMemoryMarkdown(
   );
 
   const pinned = frontmatterData.pinned === true;
+  const verbatim = frontmatterData.verbatim === true;
+  const checksum =
+    typeof frontmatterData.checksum === 'string' && frontmatterData.checksum.trim()
+      ? frontmatterData.checksum.trim()
+      : undefined;
+  const env =
+    typeof frontmatterData.env === 'string' && frontmatterData.env.trim()
+      ? frontmatterData.env.trim()
+      : undefined;
+  const symptom =
+    typeof frontmatterData.symptom === 'string' && frontmatterData.symptom.trim()
+      ? frontmatterData.symptom.trim()
+      : undefined;
+  const verifiedProof =
+    typeof frontmatterData.verifiedProof === 'string' &&
+    frontmatterData.verifiedProof.trim()
+      ? frontmatterData.verifiedProof.trim()
+      : undefined;
+  const sourceRelPath =
+    typeof frontmatterData.sourceRelPath === 'string' &&
+    frontmatterData.sourceRelPath.trim()
+      ? frontmatterData.sourceRelPath.trim()
+      : undefined;
+  const lintWarnings = Array.isArray(frontmatterData.lintWarnings)
+    ? frontmatterData.lintWarnings
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+    : [];
   const expiresAt = parseTimestampField(frontmatterData.expiresAt);
   const needsReview = frontmatterData.needsReview === true;
   const reviewReason =
@@ -616,6 +678,27 @@ export function parseMemoryMarkdown(
   }
   if (pinned) {
     entry.pinned = true;
+  }
+  if (verbatim) {
+    entry.verbatim = true;
+  }
+  if (checksum) {
+    entry.checksum = checksum;
+  }
+  if (env) {
+    entry.env = env;
+  }
+  if (symptom) {
+    entry.symptom = symptom;
+  }
+  if (verifiedProof) {
+    entry.verifiedProof = verifiedProof;
+  }
+  if (sourceRelPath) {
+    entry.sourceRelPath = sourceRelPath;
+  }
+  if (lintWarnings.length > 0) {
+    entry.lintWarnings = lintWarnings;
   }
   if (expiresAt) {
     entry.expiresAt = expiresAt;
