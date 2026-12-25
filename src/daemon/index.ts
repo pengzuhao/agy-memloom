@@ -1,6 +1,7 @@
 export {
   DAEMON_PROTOCOL_VERSION,
   DEFAULT_DAEMON_CLIENT_TIMEOUT_MS,
+  DEFAULT_DAEMON_RPC_TIMEOUT_MS,
   MAX_DAEMON_LINE_BYTES,
   generateDaemonToken,
   isPidAlive,
@@ -21,11 +22,13 @@ export {
 
 export {
   MemLoomDaemonServer,
+  SUPPORTED_METHODS,
   type MemLoomDaemonServerOptions,
 } from './server.js';
 
 export {
   callDaemonRpc,
+  callDaemonRpcStrict,
   tryDaemonGet,
   tryDaemonPing,
   tryDaemonPrefetch,

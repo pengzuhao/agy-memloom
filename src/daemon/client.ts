@@ -9,6 +9,7 @@ import type {
 } from '../types.js';
 import {
   DEFAULT_DAEMON_CLIENT_TIMEOUT_MS,
+  DEFAULT_DAEMON_RPC_TIMEOUT_MS,
   MAX_DAEMON_LINE_BYTES,
   readDaemonDiscoverySync,
   type DaemonDiscoveryInfo,
@@ -25,23 +26,18 @@ export interface DaemonClientCallOptions {
   discovery?: DaemonDiscoveryInfo | null;
 }
 
-/**
- * Send a single authenticated JSON-RPC call to a live local MemLoom daemon.
- * Returns `null` cleanly if no daemon is running, the daemon is unreachable,
- * or the call exceeds `timeoutMs` — enabling seamless cold in-process fallback.
- */
-export async function callDaemonRpc<T = unknown>(
+async function sendDaemonRpcRaw<T = unknown>(
   vaultPath: string,
   method: DaemonMethod,
   params?: Record<string, unknown>,
   options?: DaemonClientCallOptions
-): Promise<T | null> {
+): Promise<{ connected: boolean; response?: DaemonRpcResponse<T>; error?: string }> {
   const discovery =
     options?.discovery !== undefined
       ? options.discovery
       : readDaemonDiscoverySync(vaultPath);
   if (!discovery) {
-    return null;
+    return { connected: false, error: 'No live MemLoom daemon found' };
   }
 
   const timeoutMs = Math.max(
@@ -56,10 +52,15 @@ export async function callDaemonRpc<T = unknown>(
     ...(params ? { params } : {}),
   };
 
-  return new Promise<T | null>((resolve) => {
+  return new Promise((resolve) => {
     let settled = false;
+    let connected = false;
     let buffer = '';
-    const finish = (value: T | null) => {
+    const finish = (value: {
+      connected: boolean;
+      response?: DaemonRpcResponse<T>;
+      error?: string;
+    }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -80,53 +81,101 @@ export async function callDaemonRpc<T = unknown>(
           });
 
     const timer = setTimeout(() => {
-      finish(null);
+      finish({ connected, error: `Daemon RPC "${method}" timed out after ${timeoutMs}ms` });
     }, timeoutMs);
     timer.unref?.();
 
     socket.setEncoding('utf8');
 
     socket.once('connect', () => {
+      connected = true;
       try {
         socket.write(`${JSON.stringify(request)}\n`);
-      } catch {
-        finish(null);
+      } catch (err: unknown) {
+        finish({
+          connected,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     });
 
     socket.on('data', (chunk: string) => {
       buffer += chunk;
       if (Buffer.byteLength(buffer, 'utf8') > MAX_DAEMON_LINE_BYTES) {
-        finish(null);
+        finish({ connected, error: 'Daemon RPC response exceeds max payload limit' });
         return;
       }
       const nlIdx = buffer.indexOf('\n');
       if (nlIdx === -1) return;
       const line = buffer.slice(0, nlIdx).trim();
       if (!line) {
-        finish(null);
+        finish({ connected, error: 'Empty daemon RPC response' });
         return;
       }
       try {
         const res = JSON.parse(line) as DaemonRpcResponse<T>;
-        if (res && res.ok === true && res.id === reqId) {
-          finish(res.result);
+        if (res && res.id === reqId) {
+          finish({ connected, response: res });
         } else {
-          finish(null);
+          finish({ connected, error: 'Mismatched daemon RPC response ID' });
         }
       } catch {
-        finish(null);
+        finish({ connected, error: 'Malformed JSON from daemon RPC' });
       }
     });
 
-    socket.once('error', () => {
-      finish(null);
+    socket.once('error', (err) => {
+      finish({ connected, error: err instanceof Error ? err.message : String(err) });
     });
 
     socket.once('close', () => {
-      finish(null);
+      finish({ connected, error: 'Daemon RPC socket closed before response' });
     });
   });
+}
+
+/**
+ * Send a single authenticated JSON-RPC call to a live local MemLoom daemon.
+ * Returns `null` cleanly if no daemon is running, the daemon is unreachable,
+ * or the call exceeds `timeoutMs` — enabling seamless cold in-process fallback.
+ */
+export async function callDaemonRpc<T = unknown>(
+  vaultPath: string,
+  method: DaemonMethod,
+  params?: Record<string, unknown>,
+  options?: DaemonClientCallOptions
+): Promise<T | null> {
+  const outcome = await sendDaemonRpcRaw<T>(vaultPath, method, params, options);
+  if (outcome.response && outcome.response.ok === true) {
+    return outcome.response.result;
+  }
+  return null;
+}
+
+/**
+ * Strict authenticated JSON-RPC call for thin UDS proxy followers.
+ * Propagates daemon-side errors cleanly instead of collapsing them to `null`.
+ */
+export async function callDaemonRpcStrict<T = unknown>(
+  vaultPath: string,
+  method: DaemonMethod,
+  params?: Record<string, unknown>,
+  options?: DaemonClientCallOptions
+): Promise<T> {
+  const outcome = await sendDaemonRpcRaw<T>(vaultPath, method, params, {
+    ...options,
+    timeoutMs: options?.timeoutMs ?? DEFAULT_DAEMON_RPC_TIMEOUT_MS,
+  });
+  if (outcome.response) {
+    if (outcome.response.ok === true) {
+      return outcome.response.result;
+    }
+    throw new Error(
+      outcome.response.error?.message ||
+        `Daemon RPC "${method}" failed (${outcome.response.error?.code ?? 'UNKNOWN'})`
+    );
+  }
+  throw new Error(outcome.error || `Daemon RPC "${method}" unavailable`);
 }
 
 /** Fast ping against a live vault daemon (`null` if unavailable). */

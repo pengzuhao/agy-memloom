@@ -1,0 +1,14 @@
+---
+description: On-demand DevOps, Kubernetes (K8s/ACK/TKE/ECI), Docker, Aliyun/RDS/SLS/ALB/TLS, CI/CD, and CLI error troubleshooting via MemLoom verified postmortems and rules.
+globs: ["**/*.yaml", "**/*.yml", "**/Dockerfile*", "**/*.sh", "**/Makefile"]
+alwaysApply: false
+---
+
+# MemLoom Ops Troubleshooting Rule (Cursor)
+
+When diagnosing or fixing infrastructure, Kubernetes/ACK/TKE, Docker, Aliyun/RDS/PostgreSQL/SLS/ALB/TLS, CI/CD, or CLI errors:
+
+1. **Deterministic Ops Index First**: Read MCP resource `memloom://ops-index` (dense pipe table of verified `postmortem` and `rule` entries, `<= 40 KB`) to match error codes, anchors, symptoms, or environments.
+2. **Verbatim Entry Recall**: Fetch the full, unedited entry for any matched ID via MCP resource `memloom://memory/{id}` or tool `memory_get(id)`. Never guess or reconstruct CLI flags, SQL, or YAML from summaries alone.
+3. **Fallback Search**: If the error is not listed in `memloom://ops-index`, run `memory_search` with the exact error string or technical anchor (`types: ["postmortem", "rule"]`).
+4. **Record Verified Fixes**: After resolving and verifying a new incident, save it with `memory_save` (`type: "postmortem"`, exact `anchors`, plus Symptom / Root Cause / Fix / Verification sections).

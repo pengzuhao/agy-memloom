@@ -3,7 +3,9 @@
     "memloom": {
       "command": "memloom",
       "args": ["mcp"],
-      "env": {}
+      "env": {
+        "MEMLOOM_MCP_DAEMON": "1"
+      }
     }
   }
 }

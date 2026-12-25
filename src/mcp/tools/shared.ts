@@ -130,6 +130,20 @@ export function jsonText(payload: unknown) {
   };
 }
 
+export function structuredJsonResult<T extends Record<string, unknown>>(
+  payload: T
+) {
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(payload, null, 2),
+      },
+    ],
+    structuredContent: payload,
+  };
+}
+
 export function appResult<T extends Record<string, unknown>>(
   summaryText: string,
   structuredContent: T
@@ -217,15 +231,33 @@ export async function loadMcpAppHtml(): Promise<string> {
 </html>`;
 }
 
+export function formatAnalyzedByBadge(
+  analyzedBy: 'llm' | 'heuristic',
+  model?: string
+): string {
+  return analyzedBy === 'llm'
+    ? model
+      ? `LLM (${model})`
+      : 'LLM'
+    : 'Heuristic (0-Token)';
+}
+
 export async function buildInboxWithSimilar(
   engine: MemLoomEngine,
   options?: { limit?: number; force?: boolean; useLlm?: boolean }
 ) {
+  const customNoisePatterns =
+    typeof engine.getDistillerCustomNoisePatterns === 'function'
+      ? engine.getDistillerCustomNoisePatterns()
+      : [];
+
   const evaluated = await engine.evaluateInbox({
     limit: options?.limit ?? 50,
     force: options?.force ?? false,
     useLlm: options?.useLlm ?? false,
   });
+
+  let customNoiseDiscardBoost = 0;
 
   const items = evaluated.items.map((item) => {
     const similar =
@@ -238,15 +270,44 @@ export async function buildInboxWithSimilar(
       content: item.content,
       summary: item.summary,
       confidence: item.confidence,
+      customNoisePatterns,
       similar,
     });
 
+    const customNoiseMatched =
+      customNoisePatterns.length > 0 &&
+      legacyTriage.bucket === 'chatter' &&
+      typeof legacyTriage.bucketReason === 'string' &&
+      /自定义|custom/i.test(legacyTriage.bucketReason);
+
+    let effectiveTriage = item.triage;
+    if (customNoiseMatched && item.triage.recommendation !== 'discard') {
+      customNoiseDiscardBoost++;
+      effectiveTriage = {
+        ...item.triage,
+        recommendation: 'discard',
+        score: Math.min(item.triage.score, 15),
+        discardScore: Math.max(item.triage.discardScore, 85),
+        reasonTags: Array.from(
+          new Set([...item.triage.reasonTags, 'transient-chatter' as const])
+        ),
+        reason: `${legacyTriage.bucketReason} — ${item.triage.reason}`,
+      };
+    }
+
     const topic = classifySingleEntryTopic(item);
+    const analyzedBy = effectiveTriage.analyzedBy;
 
     return {
       ...withAbsPath(engine, item),
       similar,
-      triage: item.triage,
+      triage: effectiveTriage,
+      analyzedBy,
+      analyzedByBadge: formatAnalyzedByBadge(
+        analyzedBy,
+        effectiveTriage.model ?? evaluated.summary.model
+      ),
+      ...(customNoiseMatched ? { customNoiseMatched: true } : {}),
       bucket: legacyTriage.bucket,
       ...(legacyTriage.bucketReason
         ? { bucketReason: legacyTriage.bucketReason }
@@ -257,9 +318,22 @@ export async function buildInboxWithSimilar(
     };
   });
 
+  const summary = {
+    ...evaluated.summary,
+    keepCount: Math.max(0, evaluated.summary.keepCount - customNoiseDiscardBoost),
+    discardCount: evaluated.summary.discardCount + customNoiseDiscardBoost,
+    analyzedByBadge: formatAnalyzedByBadge(
+      evaluated.summary.analyzedBy,
+      evaluated.summary.model
+    ),
+    ...(customNoisePatterns.length > 0
+      ? { customNoisePatternsCount: customNoisePatterns.length }
+      : {}),
+  };
+
   return {
     items,
-    summary: evaluated.summary,
+    summary,
   };
 }
 

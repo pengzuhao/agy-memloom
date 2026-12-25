@@ -6,6 +6,7 @@ import { resolveVaultPaths } from '../config.js';
 
 export const DAEMON_PROTOCOL_VERSION = 1;
 export const DEFAULT_DAEMON_CLIENT_TIMEOUT_MS = 150;
+export const DEFAULT_DAEMON_RPC_TIMEOUT_MS = 15_000;
 export const MAX_DAEMON_LINE_BYTES = 2 * 1024 * 1024; // 2 MB
 
 export type DaemonTransportKind = 'unix' | 'tcp';
@@ -15,12 +16,29 @@ export type DaemonMethod =
   | 'prefetch'
   | 'search'
   | 'get'
+  | 'list'
   | 'catalog'
   | 'index'
   | 'timeline'
   | 'stats'
   | 'health'
   | 'sync'
+  | 'save'
+  | 'update'
+  | 'merge'
+  | 'supersede'
+  | 'triage'
+  | 'approve'
+  | 'reject'
+  | 'delete'
+  | 'flagReview'
+  | 'ingest'
+  | 'dream'
+  | 'resetDreamCircuit'
+  | 'listInbox'
+  | 'readMemoryMd'
+  | 'opsIndex'
+  | 'listCuratedOps'
   | 'shutdown';
 
 /**
