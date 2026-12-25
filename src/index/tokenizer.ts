@@ -4,15 +4,37 @@ import type { MemoryEntry } from '../types.js';
 const CJK_RUN_RE =
   /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+/g;
 
-/** Matches ASCII/Latin/digit/underscore identifiers and compound code/path tokens. */
-const WORD_OR_CODE_RE = /[A-Za-z0-9_]+(?:[./:-][A-Za-z0-9_]+)*/g;
+/**
+ * Matches ASCII/Latin/digit/underscore identifiers and compound code/path/flag/command tokens,
+ * preserving leading syntax prefixes (`\restrict`, `--no-owner`, `-n`, `/internal/admin`).
+ */
+const WORD_OR_CODE_RE =
+  /(?:\\|--?|\/)?[A-Za-z0-9_]+(?:[./:\\-][A-Za-z0-9_]+)*/g;
 
 /** Matches pure single-token Latin/alphanumeric identifiers eligible for FTS5 prefix wildcard (`"tok"*`). */
 const PURE_PREFIX_TOKEN_RE = /^[A-Za-z0-9_]{4,}$/;
 
+/** Matches <= 3-char pure numeric tokens (e.g. `499`, `502`, `503`) excluded from trigram queries. */
+const PURE_SHORT_NUMERIC_RE = /^\d{1,3}$/;
+
+/** Matches IPv4 or wildcard IPv4 tokens (e.g. `198.18.0.12`, `198.18.x.x`). */
+const IPV4_OR_WILDCARD_TOKEN_RE =
+  /^(\d{1,3})\.(\d{1,3})\.(\d{1,3}|x)\.(\d{1,3}|x)(?:\/\d{1,2})?$/i;
+
+/** Matches Kubernetes Deployment pod names `<stem>-<rsHash 7-10>-<podHash 5>`. */
+const K8S_DEPLOY_POD_RE =
+  /^([a-z][a-z0-9-]{2,})-([0-9a-z]{7,10})-([0-9a-z]{5})$/i;
+
+/** Matches Kubernetes ReplicaSet / DaemonSet / Job pod names `<stem>-<hash>`. */
+const K8S_SINGLE_HASH_POD_RE =
+  /^([a-z][a-z0-9]+(?:-[a-z0-9]+)+)-(?:[0-9a-f]{8,10}|(?=[a-z0-9]*\d)[a-z0-9]{5})$/i;
+
 /** Matches characters that contain at least one indexable letter, digit, underscore, or CJK char. */
 const HAS_INDEXABLE_CHAR_RE =
   /[A-Za-z0-9_\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/;
+
+/** Cached Node built-in zero-dep Chinese word segmenter (`Intl.Segmenter`). */
+const zhWordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 
 /**
  * High-frequency single CJK characters (particles, prepositions, common verbs/pronouns)
@@ -30,19 +52,20 @@ export const CJK_STOP_UNIGRAMS = new Set<string>([
 ]);
 
 export interface ParsedFtsQueries {
-  /** High-precision AND query (requires all phrases, words, and CJK bigrams). */
+  /** High-precision AND query (requires all phrases, words, and CJK word segments). */
   strict: string | null;
   /**
    * High-recall OR query across phrases, words, >=4-char Latin prefix wildcards,
-   * and CJK bigrams (does NOT emit CJK unigrams when query has >= 2 CJK chars).
+   * CJK word segments, and short-query bigram fallbacks (does NOT emit CJK unigrams
+   * when query has >= 2 CJK chars).
    */
   relaxed: string | null;
   /**
    * Last-resort fallback using non-stop CJK unigrams only when both strict and
-   * bigram-relaxed queries return 0 hits.
+   * relaxed queries return 0 hits.
    */
   cjkUnigramFallback: string | null;
-  /** Canonical query units (phrases, words, CJK bigrams, standalone non-stop CJK chars) for coverage weighting. */
+  /** Canonical query units (phrases, words, CJK words/bigrams, standalone non-stop CJK chars) for coverage weighting. */
   queryUnits: string[];
   /** Non-stop CJK unigrams extracted from the query (for last-resort coverage checks). */
   cjkNonStopUnigrams: string[];
@@ -66,9 +89,84 @@ export interface QueryMatchInfo {
 }
 
 /**
+ * Strip Kubernetes Deployment / ReplicaSet / DaemonSet pod hash suffixes
+ * (e.g. `wismodel-proxy-prod-7c64b499d9-92zzd` -> `wismodel-proxy-prod`).
+ */
+export function stripK8sPodHashSuffix(token: string): string | null {
+  const trimmed = token.trim();
+  const deployMatch = K8S_DEPLOY_POD_RE.exec(trimmed);
+  if (deployMatch) {
+    const stem = deployMatch[1]!;
+    const rsHash = deployMatch[2]!;
+    if (/\d/.test(rsHash) && stem.length >= 4) {
+      return stem;
+    }
+  }
+  const singleMatch = K8S_SINGLE_HASH_POD_RE.exec(trimmed);
+  if (singleMatch) {
+    const stem = singleMatch[1]!;
+    if (stem.length >= 4) {
+      return stem;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extract the 2-octet IPv4 prefix (e.g. `198.18` from `198.18.0.12` or `198.18.x.x`)
+ * so concrete IPs match wildcard IPv4 anchors cleanly in FTS5.
+ */
+export function extractIpv4Prefix(token: string): string | null {
+  const m = IPV4_OR_WILDCARD_TOKEN_RE.exec(token.trim());
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a < 0 || a > 255 || b < 0 || b > 255) return null;
+  return `${m[1]}.${m[2]}`;
+}
+
+/**
+ * Segment CJK runs using Node built-in `Intl.Segmenter('zh', { granularity: 'word' })`.
+ * Emits word-level segments (length >= 2) plus joined pairs of adjacent 1-char
+ * non-stop CJK segments (so ICU splits like `排`+`障` -> `排障`, `写`+`入` -> `写入`,
+ * `密`+`钥` -> `密钥` remain searchable without 3× n-gram bloat).
+ */
+export function segmentCjkWords(text: string): string[] {
+  const words: string[] = [];
+  const runs = text.match(CJK_RUN_RE);
+  if (!runs) return words;
+
+  for (const run of runs) {
+    const segments: string[] = [];
+    for (const part of zhWordSegmenter.segment(run)) {
+      if (part.isWordLike && part.segment) {
+        segments.push(part.segment);
+      }
+    }
+
+    for (let i = 0; i < segments.length; i++) {
+      const cur = segments[i]!;
+      const curLen = Array.from(cur).length;
+      if (curLen >= 2) {
+        words.push(cur);
+      } else if (curLen === 1) {
+        const next = segments[i + 1];
+        if (next && Array.from(next).length === 1) {
+          // Pair adjacent single-char CJK tokens when neither is a stop-particle (e.g. 排+障, 写+入, 密+钥)
+          if (!CJK_STOP_UNIGRAMS.has(cur) || !CJK_STOP_UNIGRAMS.has(next)) {
+            words.push(cur + next);
+          }
+        }
+      }
+    }
+  }
+
+  return words;
+}
+
+/**
  * Extract CJK trigrams, bigrams, and unigrams from a text string.
- * Bigrams & trigrams capture phrase semantics (e.g. "线上排障" -> bigrams ["线上", "上排", "排障"],
- * trigrams ["线上排", "上排障"]), while unigrams support single-character lookups and partial recall.
+ * Kept for lexical similarity, hash embeddings, and short-query fallback.
  */
 export function extractCjkTokens(text: string): {
   trigrams: string[];
@@ -99,7 +197,7 @@ export function extractCjkTokens(text: string): {
 }
 
 /**
- * Extract normalized lexical tokens (words, split code sub-tokens, and CJK bigrams/unigrams)
+ * Extract normalized lexical tokens (words, split code sub-tokens, and CJK words/bigrams)
  * suitable for Jaccard/Dice similarity and snippet matching.
  */
 export function extractLexicalTokens(text: string): string[] {
@@ -110,7 +208,7 @@ export function extractLexicalTokens(text: string): string[] {
   if (words) {
     for (const word of words) {
       tokens.push(word);
-      const parts = word.split(/[./:_-]+/).filter((p) => p.length > 0);
+      const parts = word.split(/[./:\\_-]+/).filter((p) => p.length > 0);
       if (parts.length > 1) {
         for (const part of parts) {
           tokens.push(part);
@@ -144,32 +242,56 @@ export function extractLexicalTokens(text: string): string[] {
 }
 
 /**
- * Prepare text for insertion into SQLite FTS5 (`unicode61 tokenchars '_'`).
- * Preserves original English/code text for exact matching and phrase proximity,
- * adds split sub-parts for snake_case identifiers, and appends CJK bigrams + unigrams.
+ * Prepare text for insertion into SQLite FTS5 (`unicode61 tokenchars '_-./:\' remove_diacritics 2`).
+ * - Preserves original English/code text verbatim so syntax-prefixed tokens
+ *   (`\restrict`, `--no-owner`, `/internal/admin`, `198.18.0.12`) match exactly.
+ * - Splits compound identifiers (`[_./:\\-]`) into sub-parts so both
+ *   `ERR_CONNECTION_REFUSED` and `connection refused` (or `src/auth/jwt-verifier.ts` and `jwt verifier`) match.
+ * - Adds 2-octet IPv4 prefixes (`198.18`) for wildcard IPv4 matching (`198.18.x.x` <-> `198.18.0.12`).
+ * - Uses Node built-in `Intl.Segmenter('zh', { granularity: 'word' })` instead of
+ *   the 3×-bloated CJK unigram+bigram+trigram dump.
  */
 export function tokenizeForFts(text: string): string {
   if (!text) return '';
 
   const extras: string[] = [];
 
-  // Split underscore identifiers so both `ERR_CONNECTION_REFUSED` and `connection refused` match.
-  const identifiers = text.match(/[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+/g);
-  if (identifiers) {
-    for (const ident of identifiers) {
-      extras.push(ident.replaceAll('_', ' '));
+  // Split compound identifiers & syntax-prefixed code tokens into sub-parts
+  const codeTokens = text.match(WORD_OR_CODE_RE);
+  if (codeTokens) {
+    for (const tok of codeTokens) {
+      // Emit 2-octet IPv4 prefix for concrete or wildcard IPv4 tokens (e.g. `198.18.x.x` -> `198.18`)
+      const ipPrefix = extractIpv4Prefix(tok);
+      if (ipPrefix) {
+        extras.push(ipPrefix);
+      }
+
+      if (/[_./:\\-]/.test(tok)) {
+        // Preserve colon-delimited values intact (e.g. `env:ack-prod-cn-hangzhou` -> `ack-prod-cn-hangzhou`)
+        if (tok.includes(':')) {
+          const colonParts = tok.split(':').filter((p) => p.length >= 2);
+          if (colonParts.length > 1) {
+            extras.push(colonParts.join(' '));
+            const tail = tok.slice(tok.indexOf(':') + 1);
+            if (tail.includes(':') && tail.length >= 2) {
+              extras.push(tail);
+            }
+          }
+        }
+        const subParts = tok
+          .split(/[_./:\\-]+/)
+          .filter((p) => p.length >= 2 && !PURE_SHORT_NUMERIC_RE.test(p));
+        if (subParts.length > 0) {
+          extras.push(subParts.join(' '));
+        }
+      }
     }
   }
 
-  const { trigrams, bigrams, unigrams } = extractCjkTokens(text);
-  if (trigrams.length > 0) {
-    extras.push(trigrams.join(' '));
-  }
-  if (bigrams.length > 0) {
-    extras.push(bigrams.join(' '));
-  }
-  if (unigrams.length > 0) {
-    extras.push(unigrams.join(' '));
+  // Zero-dep word-level Chinese segmentation via Intl.Segmenter (no unigram/trigram bloat!)
+  const cjkWords = segmentCjkWords(text);
+  if (cjkWords.length > 0) {
+    extras.push(cjkWords.join(' '));
   }
 
   return extras.length > 0 ? `${text}\n${extras.join(' ')}` : text;
@@ -205,7 +327,8 @@ function quoteFtsPrefix(term: string): string | null {
 
 /**
  * Build a safe FTS5 `trigram` MATCH expression for >= 3-character CJK runs and Latin terms.
- * Returns null if the query contains no >= 3-char indexable substrings.
+ * Strictly excludes `<= 3`-char pure numeric tokens (`499`, `502`, `503`) so status codes
+ * never collide with unrelated substrings like `4990ms`.
  */
 export function buildFtsTrigramQuery(rawQuery: string): string | null {
   const trimmed = rawQuery.replace(CONTROL_CHARS_RE, ' ').trim();
@@ -219,6 +342,8 @@ export function buildFtsTrigramQuery(rawQuery: string): string | null {
     if (parts.length >= MAX_TRIGRAM_FTS_CLAUSES) return;
     const clean = term.trim();
     if (Array.from(clean).length < 3) return;
+    // Exclude <=3-char pure numeric tokens (499, 502, 503) so 499 never matches 4990ms
+    if (PURE_SHORT_NUMERIC_RE.test(clean)) return;
     const quoted = quoteFtsTerm(clean);
     if (quoted && !seen.has(quoted)) {
       seen.add(quoted);
@@ -245,8 +370,11 @@ export function buildFtsTrigramQuery(rawQuery: string): string | null {
   const words = nonCjk.match(WORD_OR_CODE_RE);
   if (words) {
     for (const word of words) {
+      if (PURE_SHORT_NUMERIC_RE.test(word)) continue;
       add(word);
-      const subParts = word.split(/[./:_-]+/).filter((p) => p.length >= 3);
+      const subParts = word
+        .split(/[./:\\_-]+/)
+        .filter((p) => p.length >= 3 && !PURE_SHORT_NUMERIC_RE.test(p));
       if (subParts.length > 1) {
         for (const sub of subParts) {
           add(sub);
@@ -416,7 +544,7 @@ function extractSegmentParts(
   const cjkUnigrams: string[] = [];
   const terms: string[] = [];
 
-  // Handle CJK runs
+  // Handle CJK runs using Intl.Segmenter word segmentation (+ short-query bigram fallback)
   const cjkRuns = text.match(CJK_RUN_RE);
   if (cjkRuns) {
     for (const run of cjkRuns) {
@@ -437,18 +565,37 @@ function extractSegmentParts(
           }
         }
       } else {
-        // Multi-char CJK run: prioritize bigrams in BOTH strict and relaxed.
-        // Do NOT emit CJK unigrams into relaxed when query has >= 2 CJK chars!
-        for (let i = 0; i < chars.length - 1; i++) {
-          const bi = chars[i]! + chars[i + 1]!;
-          terms.push(bi);
-          const q = quoteFtsTerm(bi);
+        const segmentedWords = segmentCjkWords(run);
+        const addedWords = new Set<string>();
+        for (const word of segmentedWords) {
+          if (addedWords.has(word)) continue;
+          addedWords.add(word);
+          terms.push(word);
+          const q = quoteFtsTerm(word);
           if (q) {
             strict.push(q);
             relaxed.push(q);
-            units.push(bi);
+            units.push(word);
           }
         }
+
+        // Keep bigrams ONLY for short CJK runs (<= 4 chars) or when Intl.Segmenter yielded 0 words
+        if (chars.length <= 4 || addedWords.size === 0) {
+          for (let i = 0; i < chars.length - 1; i++) {
+            const bi = chars[i]! + chars[i + 1]!;
+            if (addedWords.has(bi)) continue;
+            terms.push(bi);
+            const q = quoteFtsTerm(bi);
+            if (q) {
+              if (addedWords.size === 0) {
+                strict.push(q);
+                units.push(bi);
+              }
+              relaxed.push(q);
+            }
+          }
+        }
+
         // Collect non-stop unigrams ONLY for last-resort fallback (never in relaxed)
         for (const ch of chars) {
           if (!CJK_STOP_UNIGRAMS.has(ch)) {
@@ -459,7 +606,7 @@ function extractSegmentParts(
     }
   }
 
-  // Handle non-CJK words, commands, paths, error codes
+  // Handle non-CJK words, commands, paths, syntax-prefixed flags, error codes
   const nonCjk = text.replace(CJK_RUN_RE, ' ');
   const wordMatches = nonCjk.match(WORD_OR_CODE_RE);
   if (wordMatches) {
@@ -476,10 +623,34 @@ function extractSegmentParts(
       if (prefixExpr) {
         relaxed.push(prefixExpr);
       }
-      // Also allow sub-parts in relaxed fallback for paths/flags/snake_case
-      const subParts = word.split(/[./:_-]+/).filter((p) => p.length >= 2);
-      if (subParts.length > 1) {
+
+      // IPv4 prefix fallback: `198.18.0.12` -> `"198.18"` so wildcard `198.18.x.x` matches cleanly
+      const ipPrefix = extractIpv4Prefix(word);
+      if (ipPrefix) {
+        const ipq = quoteFtsTerm(ipPrefix);
+        if (ipq) {
+          relaxed.push(ipq);
+        }
+      }
+
+      // Kubernetes pod hash stripping: `wismodel-proxy-prod-7c64b499d9-92zzd` -> `"wismodel-proxy-prod"`
+      const podStem = stripK8sPodHashSuffix(word);
+      if (podStem) {
+        terms.push(podStem);
+        const sq = quoteFtsTerm(podStem);
+        if (sq) {
+          relaxed.push(sq);
+        }
+      }
+
+      // Also allow sub-parts in relaxed fallback for paths/flags/snake_case/backslash commands
+      const subParts = word
+        .split(/[./:\\_-]+/)
+        .filter((p) => p.length >= 2);
+      if (subParts.length > 1 || (subParts.length === 1 && subParts[0] !== word)) {
         for (const part of subParts) {
+          // Skip short numeric octets in relaxed fallback so IPv4 `198.18.0.12` doesn't flood on `12`
+          if (ipPrefix && PURE_SHORT_NUMERIC_RE.test(part)) continue;
           terms.push(part);
           const pq = quoteFtsTerm(part);
           if (pq) {
@@ -530,9 +701,31 @@ export function computeQueryMatchInfo(
       rawMatched.push(unit);
       continue;
     }
+    // Check IPv4 wildcard match (`198.18.0.12` <-> `198.18.x.x`)
+    const ipPrefix = extractIpv4Prefix(lowerUnit);
+    if (
+      ipPrefix &&
+      (haystack.includes(`${ipPrefix}.x.x`) ||
+        haystack.includes(`${ipPrefix}.*`) ||
+        haystack.includes(`${ipPrefix}.0.0/`))
+    ) {
+      matchedUnits += 1;
+      rawMatched.push(unit);
+      continue;
+    }
+    // Check K8s pod hash stem match (`wismodel-proxy-prod-7c64b499d9-92zzd` <-> `wismodel-proxy-prod`)
+    const podStem = stripK8sPodHashSuffix(lowerUnit);
+    if (podStem && haystack.includes(podStem)) {
+      matchedUnits += 1;
+      rawMatched.push(unit);
+      continue;
+    }
     // Check >= 4-char Latin prefix match against word boundary
     if (PURE_PREFIX_TOKEN_RE.test(lowerUnit)) {
-      const prefixRe = new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(lowerUnit)}[a-z0-9_]*`, 'i');
+      const prefixRe = new RegExp(
+        `(?:^|[^a-z0-9_])${escapeRegExp(lowerUnit)}[a-z0-9_]*`,
+        'i'
+      );
       if (prefixRe.test(haystack)) {
         matchedUnits += 1;
         rawMatched.push(unit);
