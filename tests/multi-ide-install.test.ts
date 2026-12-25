@@ -444,7 +444,8 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
     });
     expect(JSON.parse(claudeChitchatOut)).toEqual({});
 
-    // 3. Cursor beforeSubmitPrompt hook returns continue:true + additional_context
+    // 3. Cursor beforeSubmitPrompt hook returns lightweight { continue: true } (Cursor ignores additional_context on beforeSubmitPrompt),
+    //    while Cursor sessionStart emits the compact <=150-token pointer mentioning memloom://ops-index + MCP tools.
     const cursorHookPath = path.join(
       targetDir,
       '.cursor',
@@ -461,9 +462,28 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
       encoding: 'utf8',
     });
     const cursorRes = JSON.parse(cursorOut);
-    expect(cursorRes.continue).toBe(true);
-    expect(cursorRes.additional_context).toContain('<memloom_prefetch');
-    expect(cursorRes.additional_context).toContain('ERR_SQLITE_BUSY_SNAPSHOT');
+    expect(cursorRes).toEqual({ continue: true });
+    expect(cursorRes.additional_context).toBeUndefined();
+
+    const cursorSessionStartPath = path.join(
+      targetDir,
+      '.cursor',
+      'memloom',
+      'hooks',
+      'session-start.mjs'
+    );
+    const cursorSessionOut = execFileSync(
+      process.execPath,
+      [cursorSessionStartPath],
+      {
+        input: JSON.stringify({ conversation_id: 'cursor-conv-1' }),
+        encoding: 'utf8',
+      }
+    );
+    const cursorSessionRes = JSON.parse(cursorSessionOut);
+    expect(cursorSessionRes.continue).toBe(true);
+    expect(cursorSessionRes.additional_context).toContain('memloom://ops-index');
+    expect(cursorSessionRes.additional_context).toContain('memory_get');
 
     // 4. Claude Code Stop hook returns {} immediately when autoCapture is default-off
     const claudeStopPath = path.join(

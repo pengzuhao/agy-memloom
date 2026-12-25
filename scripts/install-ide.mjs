@@ -470,6 +470,7 @@ async function installCursor(ctx) {
   const hooksDir = path.join(memloomDir, 'hooks');
   const runtimeFile = path.join(memloomDir, '.memloom-runtime.json');
   const ruleDst = path.join(cursorDir, 'rules', 'memloom.mdc');
+  const opsRuleDst = path.join(cursorDir, 'rules', 'memloom-ops.mdc');
 
   const actions = [];
 
@@ -485,7 +486,11 @@ async function installCursor(ctx) {
   actions.push({ path: mcpFile, action: mcpExisted ? 'merge-json' : 'create-json' });
 
   // 2. Copy hooks & write .memloom-runtime.json
-  for (const scriptName of ['before-submit-prompt.mjs', 'stop-capture.mjs']) {
+  for (const scriptName of [
+    'session-start.mjs',
+    'before-submit-prompt.mjs',
+    'stop-capture.mjs',
+  ]) {
     const dst = path.join(hooksDir, scriptName);
     await copyFileIfNotDryRun(
       path.join(srcRoot, 'hooks', scriptName),
@@ -506,6 +511,9 @@ async function installCursor(ctx) {
   const buildHookCmd = (scriptName) =>
     `${quoteCmdArg(ctx.stableNodePath)} ${quoteCmdArg(path.join(hooksDir, scriptName))}`;
   const cursorHooks = {
+    sessionStart: {
+      command: buildHookCmd('session-start.mjs'),
+    },
     beforeSubmitPrompt: {
       command: buildHookCmd('before-submit-prompt.mjs'),
     },
@@ -526,13 +534,20 @@ async function installCursor(ctx) {
     action: hooksExisted ? 'merge-json' : 'create-json',
   });
 
-  // 4. Copy .cursor/rules/memloom.mdc
+  // 4. Copy .cursor/rules/memloom.mdc and on-demand .cursor/rules/memloom-ops.mdc
   await copyFileIfNotDryRun(
     path.join(srcRoot, 'rules', 'memloom.mdc'),
     ruleDst,
     ctx.dryRun
   );
   actions.push({ path: ruleDst, action: 'copy' });
+
+  await copyFileIfNotDryRun(
+    path.join(srcRoot, 'rules', 'memloom-ops.mdc'),
+    opsRuleDst,
+    ctx.dryRun
+  );
+  actions.push({ path: opsRuleDst, action: 'copy' });
 
   return { ide: 'cursor', actions };
 }
@@ -646,8 +661,10 @@ async function main() {
 
   const ides = resolveIdeList(opts.ides);
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const repoRoot = path.resolve(scriptDir, '..');
-  const distCliPath = path.join(repoRoot, 'dist', 'cli', 'index.js');
+  const repoRoot = await fs.realpath(path.resolve(scriptDir, '..')).catch(() =>
+    path.resolve(scriptDir, '..')
+  );
+  const distCliPath = path.resolve(repoRoot, 'dist', 'cli', 'index.js');
 
   if (!opts.useGlobalBin && !(await fileExists(distCliPath))) {
     throw new Error(
@@ -656,7 +673,10 @@ async function main() {
   }
 
   const stableNodePath = await resolveStableNodePath();
-  const envBlock = opts.vault ? { MEMLOOM_VAULT: opts.vault } : {};
+  const envBlock = {
+    MEMLOOM_MCP_DAEMON: '1',
+    ...(opts.vault ? { MEMLOOM_VAULT: opts.vault } : {}),
+  };
   const mcpServerEntry = opts.useGlobalBin
     ? {
         command: 'memloom',

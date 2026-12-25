@@ -119,10 +119,12 @@ async function main() {
   }
 
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const repoRoot = path.resolve(scriptDir, '..');
+  const repoRoot = await fs.realpath(path.resolve(scriptDir, '..')).catch(() =>
+    path.resolve(scriptDir, '..')
+  );
   const pluginSrc = path.join(repoRoot, 'plugins', 'antigravity');
-  const distCliPath = path.join(repoRoot, 'dist', 'cli', 'index.js');
-  const distAppHtmlPath = path.join(repoRoot, 'dist', 'mcp', 'app.html');
+  const distCliPath = path.resolve(repoRoot, 'dist', 'cli', 'index.js');
+  const distAppHtmlPath = path.resolve(repoRoot, 'dist', 'mcp', 'app.html');
 
   if (!(await fileExists(pluginSrc))) {
     throw new Error(`Plugin source directory not found: ${pluginSrc}`);
@@ -137,7 +139,10 @@ async function main() {
   const stableNodePath = await resolveStableNodePath();
   const hasAppHtml = await fileExists(distAppHtmlPath);
 
-  const envBlock = opts.vault ? { MEMLOOM_VAULT: opts.vault } : {};
+  const envBlock = {
+    MEMLOOM_MCP_DAEMON: '1',
+    ...(opts.vault ? { MEMLOOM_VAULT: opts.vault } : {}),
+  };
   const mcpConfig = {
     mcpServers: {
       memloom: opts.useGlobalBin
@@ -255,6 +260,7 @@ async function main() {
     'hooks/session-capture.sh (+x)',
     'rules/AGENTS.md',
     'skills/memloom-dream/SKILL.md',
+    'skills/memloom-ops/SKILL.md',
     'skills/memloom-triage/SKILL.md',
   ];
 

@@ -7,7 +7,71 @@ import {
   memoryStatusEnum,
   memoryTrustEnum,
   memoryTypeEnum,
+  structuredJsonResult,
 } from './shared.js';
+
+const memoryIndexOutputSchema = z
+  .object({
+    count: z.number().int().min(0),
+    items: z.array(
+      z
+        .object({
+          id: z.string(),
+          title: z.string(),
+          type: memoryTypeEnum,
+          scope: z.string(),
+          status: memoryStatusEnum,
+          summary: z.string(),
+          tags: z.array(z.string()),
+          updatedAt: z.string(),
+          trustLevel: memoryTrustEnum,
+          filePath: z.string(),
+        })
+        .passthrough()
+    ),
+  })
+  .passthrough();
+
+const memorySearchOutputSchema = z
+  .object({
+    query: z.string(),
+    asOf: z.string().optional(),
+    count: z.number().int().min(0),
+    results: z.array(
+      z
+        .object({
+          id: z.string(),
+          title: z.string(),
+          type: memoryTypeEnum,
+          scope: z.string(),
+          status: memoryStatusEnum,
+          score: z.number(),
+          snippet: z.string(),
+          tags: z.array(z.string()),
+          updatedAt: z.string(),
+        })
+        .passthrough()
+    ),
+  })
+  .passthrough();
+
+const memoryGetOutputSchema = z
+  .object({
+    memory: z
+      .object({
+        id: z.string(),
+        title: z.string(),
+        content: z.string(),
+        type: memoryTypeEnum,
+        scope: z.string(),
+        status: memoryStatusEnum,
+        tags: z.array(z.string()),
+        updatedAt: z.string(),
+        filePath: z.string(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
 
 /**
  * Register the 11 core model-facing memory retrieval, timeline, review-flag,
@@ -17,7 +81,8 @@ import {
  */
 export function registerMemoryTools(
   server: McpServer,
-  engine: MemLoomEngine
+  engine: MemLoomEngine,
+  onResourcesChanged?: (uris: string[]) => void
 ): void {
   // 1. memory_index (Progressive Disclosure L1)
   server.registerTool(
@@ -26,6 +91,12 @@ export function registerMemoryTools(
       title: 'Browse Memory Catalog (L1)',
       description:
         'Progressive Disclosure Layer 1: list compact memory metadata (id, title, type, scope, summary, tags, validity window, trustLevel) without loading full Markdown bodies.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         scope: z.string().optional().describe('Filter by scope (e.g. "project:memloom" or "global")'),
         types: z.array(memoryTypeEnum).optional().describe('Filter by memory types'),
@@ -39,6 +110,7 @@ export function registerMemoryTools(
           .describe('Optional ISO-8601 point-in-time bi-temporal filter'),
         limit: z.number().int().min(1).max(200).optional().describe('Max catalog items (default 50)'),
       },
+      outputSchema: memoryIndexOutputSchema,
     },
     async (args) => {
       try {
@@ -49,7 +121,7 @@ export function registerMemoryTools(
           asOf: args.asOf,
           limit: args.limit,
         });
-        return jsonText({
+        return structuredJsonResult({
           count: items.length,
           items,
         });
@@ -66,6 +138,12 @@ export function registerMemoryTools(
       title: 'Search Personal Memories (L2)',
       description:
         'Hybrid search across the local MemLoom knowledge base (SQLite FTS5 BM25 + vector + 1-hop graph RRF + MMR + recency + scope boost). Supports bi-temporal asOf time-travel queries and excludes superseded memories by default.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         query: z.string().min(1).describe('Search query (Chinese, English, commands, or error codes)'),
         scope: z.string().optional().describe('Preferred scope (e.g. "project:memloom" or "global")'),
@@ -84,6 +162,7 @@ export function registerMemoryTools(
           .optional()
           .describe('Hard scope allowlist (e.g. ["global", "project:memloom"])'),
       },
+      outputSchema: memorySearchOutputSchema,
     },
     async (args) => {
       try {
@@ -99,9 +178,9 @@ export function registerMemoryTools(
           includeExpired: args.includeExpired,
           allowedScopes: args.allowedScopes,
         });
-        return jsonText({
+        return structuredJsonResult({
           query: args.query,
-          asOf: args.asOf,
+          ...(args.asOf !== undefined ? { asOf: args.asOf } : {}),
           count: results.length,
           results: results.map((r) => ({
             id: r.entry.id,
@@ -156,6 +235,12 @@ export function registerMemoryTools(
       title: 'Prefetch Turn Memories',
       description:
         'Session-aware, MINJA-safe async memory prefetch. Injects only verified active memories (unless allowAutoTrust is true), skips IDs already injected in sessionId, and enforces a token budget & dual-threshold relevance gate.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         query: z.string().min(1).describe('Current user turn prompt or query'),
         sessionId: z.string().min(1).describe('Conversation/session identifier for per-session deduplication'),
@@ -205,9 +290,16 @@ export function registerMemoryTools(
     {
       title: 'Get Memory Detail (L3)',
       description: 'Fetch the full Markdown content and metadata of a memory by ID, and record a recall access.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         id: z.string().min(1).describe('Unique memory ID'),
       },
+      outputSchema: memoryGetOutputSchema,
     },
     async ({ id }) => {
       try {
@@ -215,7 +307,7 @@ export function registerMemoryTools(
         if (!entry) {
           return errorText(`Memory not found: ${id}`);
         }
-        return jsonText({ memory: entry });
+        return structuredJsonResult({ memory: entry });
       } catch (err: unknown) {
         return errorText(err instanceof Error ? err.message : String(err));
       }
@@ -229,6 +321,12 @@ export function registerMemoryTools(
       title: 'Get Chronological Memory Timeline',
       description:
         'Fetch chronologically adjacent memories (before and after) around a hit memory ID in the same scope/project without loading full Markdown bodies. Ideal for drilling into incident or decision history after memory_search.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         id: z.string().min(1).describe('Anchor memory ID to inspect chronologically'),
         before: z
@@ -290,6 +388,12 @@ export function registerMemoryTools(
       title: 'Flag Memory for Dream Review',
       description:
         'Non-destructively flag a recalled memory as stale, inaccurate, or contradicted (`needsReview: true`) with an optional reason so offline Dream consolidation prioritizes reviewing or superseding it.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         id: z.string().min(1).describe('ID of the memory to flag for review'),
         reason: z
@@ -303,6 +407,10 @@ export function registerMemoryTools(
     async ({ id, reason }) => {
       try {
         const memory = await engine.flagNeedsReview(id, reason);
+        onResourcesChanged?.([
+          'memloom://stats',
+          `memloom://memory/${encodeURIComponent(memory.id)}`,
+        ]);
         return jsonText({
           ok: true,
           flagged: true,
@@ -320,7 +428,13 @@ export function registerMemoryTools(
     {
       title: 'Save Memory',
       description:
-        'Save a new durable memory to the Markdown vault (active or inbox) and return any similar/potentially conflicting existing memories.',
+        'Save a new durable memory to the Markdown vault (active or inbox) with pre-write duplicate protection (`onDuplicate`: warn/skip/merge) and return any similar/potentially conflicting existing memories.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         title: z.string().min(1).describe('Concise memory title'),
         content: z.string().min(1).describe('Markdown body content'),
@@ -342,11 +456,19 @@ export function registerMemoryTools(
         validFrom: z.string().optional().describe('Optional ISO-8601 start of validity window'),
         validTo: z.string().optional().describe('Optional ISO-8601 end of validity window'),
         trustLevel: memoryTrustEnum.optional().describe('Trust level (verified, auto, untrusted)'),
+        onDuplicate: z
+          .enum(['warn', 'skip', 'merge'])
+          .optional()
+          .describe('Pre-write duplicate handling when exact body hash or >=0.90 content match exists (default "warn")'),
+        force: z
+          .boolean()
+          .optional()
+          .describe('Bypass duplicate skip/merge guard when true'),
       },
     },
     async (args) => {
       try {
-        const { entry, similar } = await engine.save({
+        const result = await engine.save({
           title: args.title,
           content: args.content,
           summary: args.summary,
@@ -367,10 +489,22 @@ export function registerMemoryTools(
           validFrom: args.validFrom,
           validTo: args.validTo,
           trustLevel: args.trustLevel,
+          onDuplicate: args.onDuplicate,
+          force: args.force,
         });
+        if (!result.skippedDuplicate) {
+          onResourcesChanged?.([
+            'memloom://stats',
+            'memloom://ops-index',
+            `memloom://memory/${encodeURIComponent(result.entry.id)}`,
+          ]);
+        }
         return jsonText({
-          memory: entry,
-          similarHints: similar.map((s) => ({
+          memory: result.entry,
+          ...(result.skippedDuplicate ? { skippedDuplicate: true } : {}),
+          ...(result.mergedIntoId ? { mergedIntoId: result.mergedIntoId } : {}),
+          ...(result.duplicateWarning ? { duplicateWarning: result.duplicateWarning } : {}),
+          similarHints: result.similar.map((s) => ({
             id: s.entry.id,
             title: s.entry.title,
             type: s.entry.type,
@@ -391,6 +525,12 @@ export function registerMemoryTools(
     {
       title: 'Update Existing Memory',
       description: 'Update metadata or Markdown content of an existing memory in place and re-index automatically.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         id: z.string().min(1).describe('ID of the memory to update'),
         title: z.string().optional().describe('Updated title'),
@@ -418,6 +558,11 @@ export function registerMemoryTools(
       try {
         const { id, ...patch } = args;
         const memory = await engine.update(id, patch);
+        onResourcesChanged?.([
+          'memloom://stats',
+          'memloom://ops-index',
+          `memloom://memory/${encodeURIComponent(memory.id)}`,
+        ]);
         return jsonText({ memory });
       } catch (err: unknown) {
         return errorText(err instanceof Error ? err.message : String(err));
@@ -431,6 +576,12 @@ export function registerMemoryTools(
     {
       title: 'Delete Memory',
       description: 'Permanently delete a memory from both the Markdown vault and SQLite index.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         id: z.string().min(1).describe('ID of the memory to delete'),
       },
@@ -441,6 +592,11 @@ export function registerMemoryTools(
         if (!deleted) {
           return errorText(`Memory not found: ${id}`);
         }
+        onResourcesChanged?.([
+          'memloom://stats',
+          'memloom://ops-index',
+          `memloom://memory/${encodeURIComponent(id)}`,
+        ]);
         return jsonText({ ok: true, deleted: true, id });
       } catch (err: unknown) {
         return errorText(err instanceof Error ? err.message : String(err));
@@ -455,6 +611,12 @@ export function registerMemoryTools(
       title: 'Supersede Outdated Memory',
       description:
         'Mark an outdated memory as superseded by either creating a replacement memory or linking an existing memory ID, preserving bidirectional lineage and bi-temporal validTo/validFrom.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         oldId: z.string().min(1).describe('ID of the outdated memory to supersede'),
         newId: z.string().optional().describe('Optional existing memory ID that replaces oldId'),
@@ -501,6 +663,12 @@ export function registerMemoryTools(
                 },
               }
         );
+        onResourcesChanged?.([
+          'memloom://stats',
+          'memloom://ops-index',
+          `memloom://memory/${encodeURIComponent(result.oldEntry.id)}`,
+          `memloom://memory/${encodeURIComponent(result.newEntry.id)}`,
+        ]);
         return jsonText({
           oldMemory: result.oldEntry,
           newMemory: result.newEntry,
@@ -517,6 +685,12 @@ export function registerMemoryTools(
     {
       title: 'Merge Into Existing Memory',
       description: 'Enrich or update an existing memory with additional Markdown content, tags, or provenance.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         targetId: z.string().min(1).describe('ID of the existing memory to enrich'),
         content: z.string().min(1).describe('Markdown content to append or replace'),
@@ -542,6 +716,11 @@ export function registerMemoryTools(
           strategy: args.strategy,
           sourceMemoryId: args.sourceMemoryId,
         });
+        onResourcesChanged?.([
+          'memloom://stats',
+          'memloom://ops-index',
+          `memloom://memory/${encodeURIComponent(merged.id)}`,
+        ]);
         return jsonText({ memory: merged });
       } catch (err: unknown) {
         return errorText(err instanceof Error ? err.message : String(err));

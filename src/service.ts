@@ -305,9 +305,115 @@ export interface MemLoomEngineOptions {
   idleCloseMs?: number;
 }
 
+export type SaveDuplicatePolicy = 'warn' | 'skip' | 'merge';
+
+export interface SaveMemoryOptions {
+  /** Pre-write duplicate policy: `'warn'` (default), `'skip'`, or `'merge'`. */
+  onDuplicate?: SaveDuplicatePolicy;
+  /** Bypass duplicate skip/merge protection when `true`. */
+  force?: boolean;
+}
+
+export type SaveMemoryInput = CreateMemoryInput & SaveMemoryOptions;
+
 export interface SaveMemoryResult {
   entry: MemoryEntry;
   similar: SimilarMemoryMatch[];
+  /** Strong warning attached when an exact body-hash or >=0.90 content duplicate exists. */
+  duplicateWarning?: string;
+  /** True when `onDuplicate === 'skip'` returned the existing active entry without writing a duplicate. */
+  skippedDuplicate?: boolean;
+  /** Target memory ID when `onDuplicate === 'merge'` folded into an existing active entry. */
+  mergedIntoId?: string;
+}
+
+// @contract: src/types.ts (optional fields added by vault-dream-dev)
+interface ContractMemoryEntryFields {
+  verbatim?: boolean;
+  checksum?: string;
+  env?: string;
+  symptom?: string;
+  sourceRelPath?: string;
+}
+
+// @contract: src/types.ts (ApproveInboxOptions added by vault-dream-dev)
+export interface ApproveInboxOptions {
+  batch?: boolean;
+  trustLevel?: MemoryTrustLevel;
+}
+
+const OPS_INDEX_MAX_BYTES = 40 * 1024;
+
+function computeNormalizedBodySha256(content: string): string {
+  const normalized = content
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+function tokenizeForDuplicateCheck(text: string): Set<string> {
+  const normalized = text
+    .toLowerCase()
+    .replace(/[`*_#>\[\]()|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const tokens = new Set<string>();
+  for (const m of normalized.matchAll(/[a-z0-9_./:-]{2,}|[\u4e00-\u9fff]{2}/g)) {
+    tokens.add(m[0]);
+  }
+  // Add CJK overlapping bigrams for Chinese similarity accuracy
+  for (const seg of normalized.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+    const s = seg[0];
+    for (let i = 0; i < s.length - 1; i++) {
+      tokens.add(s.slice(i, i + 2));
+    }
+  }
+  return tokens;
+}
+
+function computeContentSimilarity(a: string, b: string): number {
+  const normA = a.replace(/\s+/g, ' ').trim();
+  const normB = b.replace(/\s+/g, ' ').trim();
+  if (!normA || !normB) return 0;
+  if (normA === normB) return 1;
+  const setA = tokenizeForDuplicateCheck(normA);
+  const setB = tokenizeForDuplicateCheck(normB);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let intersection = 0;
+  for (const tok of setA) {
+    if (setB.has(tok)) intersection++;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+function escapePipeCell(text: string, maxChars: number): string {
+  const singleLine = text.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+  if (singleLine.length <= maxChars) return singleLine;
+  return `${singleLine.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+function trimMarkdownToMaxBytes(markdown: string, maxBytes: number): string {
+  if (Buffer.byteLength(markdown, 'utf8') <= maxBytes) {
+    return markdown;
+  }
+  const suffix = '\n<!-- truncated to <= 40 KB ops-index cap -->\n';
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8');
+  const budget = Math.max(256, maxBytes - suffixBytes);
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const lineBytes = Buffer.byteLength(`${line}\n`, 'utf8');
+    if (used + lineBytes > budget) break;
+    kept.push(line);
+    used += lineBytes;
+  }
+  return `${kept.join('\n')}${suffix}`;
 }
 
 export interface ReindexResult {
@@ -708,6 +814,28 @@ export class MemLoomEngine {
     await daemon.stop();
   }
 
+  /** Attach a callback notified whenever daemon watchers or write RPCs mutate resources. */
+  setDaemonResourceUpdateHandler(
+    handler: ((uris: string[]) => void) | null
+  ): void {
+    this._daemon?.setResourceUpdateHandler(handler);
+  }
+
+  /** Return configured `distiller.customNoisePatterns` (if any). */
+  getDistillerCustomNoisePatterns(): string[] {
+    this.refreshConfigIfChangedSync();
+    // @contract: src/types.ts (distiller.customNoisePatterns)
+    const distillerCfg = this._config?.distiller as
+      | (VaultConfig['distiller'] & { customNoisePatterns?: unknown })
+      | undefined;
+    const patterns = distillerCfg?.customNoisePatterns;
+    return Array.isArray(patterns)
+      ? patterns.filter(
+          (p): p is string => typeof p === 'string' && p.trim().length > 0
+        )
+      : [];
+  }
+
   get config(): VaultConfig {
     if (!this._config) {
       throw new Error('MemLoomEngine is not open. Call engine.open() first.');
@@ -1001,27 +1129,43 @@ export class MemLoomEngine {
    * Save a new memory to the Markdown vault, update the SQLite index,
    * and return any similar/potentially conflicting existing memories.
    * Automatically redacts recognized secret patterns before persisting.
+   *
+   * Pre-write duplicate protection (`onDuplicate`: `'warn'` | `'skip'` | `'merge'`):
+   * detects exact normalized body SHA-256 matches or high content similarity (`>= 0.90`)
+   * against active memories unless `force: true`.
    */
-  async save(input: CreateMemoryInput): Promise<SaveMemoryResult> {
+  async save(
+    input: SaveMemoryInput,
+    options?: SaveMemoryOptions
+  ): Promise<SaveMemoryResult> {
     await this.ensureOpen();
+    const {
+      onDuplicate: inputOnDuplicate,
+      force: inputForce,
+      ...createInput
+    } = input;
+    const onDuplicate: SaveDuplicatePolicy =
+      options?.onDuplicate ?? inputOnDuplicate ?? 'warn';
+    const force = options?.force === true || inputForce === true;
+
     const sanitizedInput: CreateMemoryInput = {
-      ...input,
-      title: redactSecrets(input.title),
-      content: redactSecrets(input.content),
-      ...(input.summary !== undefined
-        ? { summary: redactSecrets(input.summary) }
+      ...createInput,
+      title: redactSecrets(createInput.title),
+      content: redactSecrets(createInput.content),
+      ...(createInput.summary !== undefined
+        ? { summary: redactSecrets(createInput.summary) }
         : {}),
-      ...(input.keywords !== undefined
-        ? { keywords: redactStringArray(input.keywords) }
+      ...(createInput.keywords !== undefined
+        ? { keywords: redactStringArray(createInput.keywords) }
         : {}),
-      ...(input.aliases !== undefined
-        ? { aliases: redactStringArray(input.aliases) }
+      ...(createInput.aliases !== undefined
+        ? { aliases: redactStringArray(createInput.aliases) }
         : {}),
-      ...(input.anchors !== undefined
-        ? { anchors: redactStringArray(input.anchors) }
+      ...(createInput.anchors !== undefined
+        ? { anchors: redactStringArray(createInput.anchors) }
         : {}),
-      ...(input.reviewReason !== undefined
-        ? { reviewReason: redactSecrets(input.reviewReason) }
+      ...(createInput.reviewReason !== undefined
+        ? { reviewReason: redactSecrets(createInput.reviewReason) }
         : {}),
     };
     const similar = await this.index.findSimilarMemories(
@@ -1033,11 +1177,111 @@ export class MemLoomEngine {
       },
       5
     );
+
+    let duplicateWarning: string | undefined;
+    if (!force) {
+      const targetBodyHash = computeNormalizedBodySha256(sanitizedInput.content);
+      let duplicateEntry: MemoryEntry | null = null;
+      let duplicateReason = '';
+      let duplicateSim = 0;
+
+      // 1. Exact normalized body SHA-256 check across active memories
+      const activeEntries = await this.vault.list({ status: 'active' });
+      for (const candidate of activeEntries) {
+        if (sanitizedInput.id && candidate.id === sanitizedInput.id) continue;
+        const contractFields = candidate as MemoryEntry & ContractMemoryEntryFields;
+        const candidateHash =
+          typeof contractFields.checksum === 'string' && contractFields.checksum.length === 64
+            ? contractFields.checksum
+            : computeNormalizedBodySha256(candidate.content);
+        if (candidateHash === targetBodyHash) {
+          duplicateEntry = candidate;
+          duplicateSim = 1.0;
+          duplicateReason = `Exact normalized body SHA-256 match with existing active memory "${candidate.id}" ("${candidate.title}")`;
+          break;
+        }
+      }
+
+      // 2. High content similarity (>= 0.90) check against top similar active matches
+      if (!duplicateEntry) {
+        for (const match of similar) {
+          if (match.entry.status !== 'active') continue;
+          if (sanitizedInput.id && match.entry.id === sanitizedInput.id) continue;
+          const contentSim = computeContentSimilarity(
+            sanitizedInput.content,
+            match.entry.content
+          );
+          const effectiveSim = Math.max(contentSim, match.similarity);
+          if (contentSim >= 0.90 || match.similarity >= 0.90) {
+            duplicateEntry = match.entry;
+            duplicateSim = Number(effectiveSim.toFixed(4));
+            duplicateReason = `Near-duplicate content (${Math.round(duplicateSim * 100)}% similarity) with existing active memory "${match.entry.id}" ("${match.entry.title}")`;
+            break;
+          }
+        }
+      }
+
+      if (duplicateEntry) {
+        duplicateWarning = `Duplicate detected: ${duplicateReason}. Use memory_merge, memory_update, or pass force: true to save anyway.`;
+        if (!similar.some((s) => s.entry.id === duplicateEntry!.id)) {
+          similar.unshift({
+            entry: duplicateEntry,
+            similarity: duplicateSim,
+            reason: duplicateReason,
+          });
+        }
+
+        if (onDuplicate === 'skip') {
+          return {
+            entry: duplicateEntry,
+            similar,
+            skippedDuplicate: true,
+            duplicateWarning,
+          };
+        }
+
+        if (onDuplicate === 'merge') {
+          const dupContract = duplicateEntry as MemoryEntry & ContractMemoryEntryFields;
+          const isProtectedImmutable =
+            duplicateEntry.type === 'postmortem' ||
+            duplicateEntry.type === 'rule' ||
+            duplicateEntry.pinned === true ||
+            dupContract.verbatim === true;
+          if (isProtectedImmutable) {
+            return {
+              entry: duplicateEntry,
+              similar,
+              skippedDuplicate: true,
+              duplicateWarning: `${duplicateWarning} Skipped auto-merge because target "${duplicateEntry.id}" is immutable (${duplicateEntry.type}/pinned/verbatim).`,
+            };
+          }
+          const merged = await this.merge({
+            targetId: duplicateEntry.id,
+            content: sanitizedInput.content,
+            tags: sanitizedInput.tags,
+            keywords: sanitizedInput.keywords,
+            anchors: sanitizedInput.anchors,
+            strategy: 'append',
+          });
+          return {
+            entry: merged,
+            similar,
+            mergedIntoId: merged.id,
+            duplicateWarning,
+          };
+        }
+      }
+    }
+
     const entry = await this.vault.create(sanitizedInput);
     await this.index.upsertMemory(entry);
     this.refreshVaultDirSnapshot();
     await this.recordMemoryChangeSafe(1);
-    return { entry, similar };
+    return {
+      entry,
+      similar,
+      ...(duplicateWarning ? { duplicateWarning } : {}),
+    };
   }
 
   /**
@@ -1143,13 +1387,35 @@ export class MemLoomEngine {
     });
   }
 
-  /** Approve an inbox memory, promoting trustLevel to verified, moving to memories/, and updating index. */
+  /** Approve an inbox memory, moving to memories/ and updating index. Batch approvals preserve `trustLevel: 'auto'` unless explicitly `'verified'`. */
   async approve(
     id: string,
-    overrides?: Omit<UpdateMemoryInput, 'status'>
+    overrides?: Omit<UpdateMemoryInput, 'status'>,
+    options?: ApproveInboxOptions
   ): Promise<MemoryEntry> {
     await this.ensureOpen();
-    const entry = await this.vault.approve(id, overrides);
+    // @contract: src/types.ts (ApproveInboxOptions { batch?: boolean; trustLevel?: MemoryTrustLevel })
+    const isBatch = options?.batch === true;
+    const resolvedTrustLevel: MemoryTrustLevel | undefined =
+      options?.trustLevel ??
+      overrides?.trustLevel ??
+      (isBatch ? 'auto' : undefined);
+    const effectiveOverrides: Omit<UpdateMemoryInput, 'status'> | undefined =
+      resolvedTrustLevel !== undefined
+        ? { ...(overrides ?? {}), trustLevel: resolvedTrustLevel }
+        : overrides;
+
+    const approveFn = this.vault.approve as (
+      id: string,
+      overrides?: Omit<UpdateMemoryInput, 'status'>,
+      options?: ApproveInboxOptions
+    ) => Promise<MemoryEntry>;
+    const entry = await approveFn.call(
+      this.vault,
+      id,
+      effectiveOverrides,
+      options
+    );
     await this.index.upsertMemory(entry);
     this.refreshVaultDirSnapshot();
     await this.recordMemoryChangeSafe(1);
@@ -2015,6 +2281,93 @@ export class MemLoomEngine {
     } catch {
       // Best-effort heartbeat: never fail a memory mutation on lock touch
     }
+  }
+
+  /** Enumerate curated active verified `postmortem`/`rule` entries (capped <= 200). */
+  async listCuratedOpsMemories(limit = 200): Promise<MemoryEntry[]> {
+    await this.ensureOpen();
+    const cap = Math.min(200, Math.max(1, Math.floor(limit)));
+    const allOps = await this.vault.list({
+      status: 'active',
+      type: ['postmortem', 'rule'],
+      sortBy: 'updatedAt',
+      sortOrder: 'desc',
+    });
+    return allOps
+      .filter((entry) => (entry.trustLevel ?? 'verified') === 'verified')
+      .slice(0, cap);
+  }
+
+  /**
+   * Read `<vault>/wiki/ops-index.md` (`<= 40 KB` UTF-8) if compiled by `wiki-compiler.ts`,
+   * falling back to dynamically building a dense pipe table of active verified
+   * `postmortem` and `rule` entries if the file does not exist yet.
+   */
+  async getOpsIndexMarkdown(options?: { maxBytes?: number }): Promise<string> {
+    await this.ensureOpen();
+    const maxBytes = Math.max(
+      1024,
+      Math.floor(options?.maxBytes ?? OPS_INDEX_MAX_BYTES)
+    );
+    const opsIndexPath = path.join(this.vault.paths.wikiDir, 'ops-index.md');
+    try {
+      const compiled = await fs.readFile(opsIndexPath, 'utf8');
+      if (compiled.trim().length > 0) {
+        return trimMarkdownToMaxBytes(compiled, maxBytes);
+      }
+    } catch {
+      // Fall back to dynamic table generation when wiki/ops-index.md is not yet compiled
+    }
+
+    const entries = await this.listCuratedOpsMemories(200);
+    const header = [
+      '# MemLoom Ops Index',
+      '',
+      '> Verified `postmortem` & `rule` index (<= 40 KB). Fetch full verbatim entry via `memory_get(id)` or `memloom://memory/{id}`.',
+      '',
+      '| ID | 症状/关键锚点 | 环境 | 路径 |',
+      '|---|---|---|---|',
+    ].join('\n');
+
+    if (entries.length === 0) {
+      return `${header}\n| — | No verified postmortem or rule entries yet. | — | — |\n`;
+    }
+
+    const lines = [header];
+    let usedBytes = Buffer.byteLength(`${header}\n`, 'utf8');
+    const truncNote = '\n<!-- truncated to <= 40 KB ops-index cap -->\n';
+    const truncBytes = Buffer.byteLength(truncNote, 'utf8');
+
+    for (const entry of entries) {
+      const contract = entry as MemoryEntry & ContractMemoryEntryFields;
+      const baseSymptom =
+        (typeof contract.symptom === 'string' && contract.symptom.trim()) ||
+        entry.summary?.trim() ||
+        entry.title;
+      const topAnchors = (entry.anchors ?? [])
+        .filter((a) => !baseSymptom.includes(a))
+        .slice(0, 3);
+      const combinedSymptom =
+        topAnchors.length > 0
+          ? `${baseSymptom} [${topAnchors.join(', ')}]`
+          : baseSymptom;
+      const envVal =
+        (typeof contract.env === 'string' && contract.env.trim()) ||
+        entry.scope ||
+        'global';
+      const relPath =
+        (typeof contract.sourceRelPath === 'string' && contract.sourceRelPath.trim()) ||
+        entry.filePath;
+      const row = `| \`${escapePipeCell(entry.id, 64)}\` | ${escapePipeCell(combinedSymptom, 150)} | ${escapePipeCell(envVal, 48)} | ${escapePipeCell(relPath, 96)} |`;
+      const rowBytes = Buffer.byteLength(`${row}\n`, 'utf8');
+      if (usedBytes + rowBytes + truncBytes > maxBytes) {
+        return `${lines.join('\n')}${truncNote}`;
+      }
+      lines.push(row);
+      usedBytes += rowBytes;
+    }
+
+    return `${lines.join('\n')}\n`;
   }
 
   /** Read `<vault>/MEMORY.md` if generated. */

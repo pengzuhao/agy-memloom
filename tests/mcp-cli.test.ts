@@ -271,6 +271,7 @@ describe('MCP Server v2.1 tools and resources', () => {
       expect(resources.map((r) => r.uri).sort()).toEqual([
         'memloom://inbox',
         'memloom://memory-md',
+        'memloom://ops-index',
         'memloom://stats',
         MEMLOOM_APP_RESOURCE_URI,
       ]);

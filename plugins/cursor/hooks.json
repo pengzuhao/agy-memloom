@@ -1,6 +1,11 @@
 {
   "version": 1,
   "hooks": {
+    "sessionStart": [
+      {
+        "command": "node ./.cursor/memloom/hooks/session-start.mjs"
+      }
+    ],
     "beforeSubmitPrompt": [
       {
         "command": "node ./.cursor/memloom/hooks/before-submit-prompt.mjs"

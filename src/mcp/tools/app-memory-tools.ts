@@ -832,7 +832,9 @@ export function registerAppMemoryTools(
                       ...(edits.type !== undefined ? { type: edits.type } : {}),
                     }
                   : undefined;
-              const entry = await engine.approve(id, overrides);
+              const entry = await engine.approve(id, overrides, {
+                batch: ids.length > 1,
+              });
               results.push({ id, ok: true, memory: withAbsPath(engine, entry) });
               auditChanges.push({
                 kind: 'added',

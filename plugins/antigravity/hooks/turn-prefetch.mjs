@@ -328,16 +328,17 @@ async function main() {
   const sessionStartInject = vaultConfig?.hooks?.sessionStartInject === true;
   const excludeIds = sessionStartInject ? extractMemoryMdIds(vaultDir) : [];
 
+  const DEFAULT_TURN_PREFETCH_TOKENS = 350;
   const rawCap = vaultConfig?.governance?.prefetchMaxTokensCap;
   const prefetchCap =
     typeof rawCap === 'number' && Number.isFinite(rawCap) && rawCap >= 64
-      ? Math.min(1500, Math.floor(rawCap))
-      : 1500;
+      ? Math.min(DEFAULT_TURN_PREFETCH_TOKENS, Math.floor(rawCap))
+      : DEFAULT_TURN_PREFETCH_TOKENS;
   const rawBudget = vaultConfig?.governance?.prefetchDefaultMaxTokens;
   const prefetchMaxTokens =
     typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget >= 64
       ? Math.min(prefetchCap, Math.floor(rawBudget))
-      : Math.min(prefetchCap, 800);
+      : prefetchCap;
 
   const prefetchPayload = {
     query,

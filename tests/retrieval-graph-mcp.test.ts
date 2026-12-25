@@ -550,6 +550,7 @@ describe('Wave 2 Split MCP Server — New Model Tools (memory_timeline, memory_f
       expect(resources.map((r) => r.uri).sort()).toEqual([
         'memloom://inbox',
         'memloom://memory-md',
+        'memloom://ops-index',
         'memloom://stats',
         MEMLOOM_APP_RESOURCE_URI,
       ]);
