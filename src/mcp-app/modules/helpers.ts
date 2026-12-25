@@ -405,12 +405,36 @@ export function renderDreamHistoryCardHtml(
   }</div>`;
 }
 
+/** Humanize internal hygiene `reviewReason` codes into clear localized descriptions. */
+export function formatReviewReason(
+  reason: string | undefined,
+  lang: UiLanguage
+): string {
+  const trimmed = reason?.trim() ?? '';
+  if (!trimmed) return '';
+  const normalized = trimmed.toLowerCase();
+  if (
+    normalized === 'truncated-content; dead-file-link' ||
+    normalized === 'dead-file-link; truncated-content'
+  ) {
+    return t(lang, 'review.reason.truncatedAndDeadLink');
+  }
+  if (normalized === 'dead-file-link') {
+    return t(lang, 'review.reason.deadFileLink');
+  }
+  if (normalized === 'truncated-content') {
+    return t(lang, 'review.reason.truncatedContent');
+  }
+  return trimmed;
+}
+
 /** Render the dismissible AutoDream consolidation report card (dry-run preview or applied summary). */
 export function renderDreamReportCardHtml(
   report: DreamReport,
   lang: UiLanguage,
   busy = false,
-  heliumNotice?: string | null
+  heliumNotice?: string | null,
+  titleById?: ReadonlyMap<string, string>
 ): string {
   const dis = busy ? ' disabled' : '';
   const dates = report.actions.filter((a) => a.type === 'normalize_date');
@@ -530,14 +554,46 @@ export function renderDreamReportCardHtml(
           t(lang, 'dream.sectionSemanticQueue', { count: semanticQueue.length })
         )}</div>${semanticQueue
           .slice(0, 6)
-          .map(
-            (sq) => `<div class="ml-dream-row"><span>${escapeHtml(sq.reason)}</span>${
-              sq.memoryIds[0]
-                ? `<button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" data-wiki-select-memory="${escapeAttr(sq.memoryIds[0])}">${escapeHtml(t(lang, 'dream.open'))}</button>`
-                : ''
-            }</div>`
-          )
-          .join('')}</div>`
+          .map((sq) => {
+            const kindKey = `dream.sqKind.${sq.kind}` as I18nKey;
+            const kindCls =
+              sq.kind === 'semantic_conflict'
+                ? 'is-danger'
+                : sq.kind === 'needs_review'
+                  ? 'is-warn'
+                  : sq.kind === 'semantic_duplicate'
+                    ? 'is-blue'
+                    : 'is-purple';
+            const resolvedTitles = sq.memoryIds
+              .map((mid, idx) => sq.titles?.[idx]?.trim() || titleById?.get(mid)?.trim() || `#${mid}`)
+              .filter(Boolean);
+            const titleText = resolvedTitles.join(' ↔ ');
+            const displayReason = formatReviewReason(sq.reason, lang);
+            const buttonsHtml =
+              sq.memoryIds.length > 1
+                ? `<div style="display:flex;gap:4px;flex-shrink:0;">${sq.memoryIds
+                    .map(
+                      (mid, idx) =>
+                        `<button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" data-wiki-select-memory="${escapeAttr(mid)}">${escapeHtml(t(lang, 'dream.inspect', { idx: idx + 1 }))}</button>`
+                    )
+                    .join('')}</div>`
+                : sq.memoryIds[0]
+                  ? `<button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" style="flex-shrink:0;" data-wiki-select-memory="${escapeAttr(sq.memoryIds[0])}">${escapeHtml(t(lang, 'dream.open'))}</button>`
+                  : '';
+            return `<div class="ml-dream-row"><div class="ml-dream-row-main"><div class="ml-dream-sq-head"><span class="ml-org-tag ${kindCls}">${escapeHtml(t(lang, kindKey))}</span>${
+              sq.scope ? `<span class="ml-org-tag is-muted">${escapeHtml(sq.scope)}</span>` : ''
+            }<span class="ml-dream-sq-title">${escapeHtml(titleText)}</span></div><div class="ml-dream-sq-reason">${escapeHtml(displayReason)}</div></div>${buttonsHtml}</div>`;
+          })
+          .join('')}${
+          semanticQueue.length > 6
+            ? `<div class="ml-dream-sq-more">${escapeHtml(
+                t(lang, 'dream.sqMoreHint', {
+                  shown: 6,
+                  total: semanticQueue.length,
+                })
+              )}</div>`
+            : ''
+        }</div>`
       : ''
   }</div>`;
 }
@@ -1003,37 +1059,89 @@ export function renderOrganizeChangesHtml(
           }</div></div>`;
         }
 
+        if (c.kind === 'wiki') {
+          const rawSlug = c.targetId?.trim() || '';
+          const wikiSlug =
+            rawSlug === 'MEMORY.md' || c.afterTitle === 'MEMORY.md'
+              ? 'memory-md'
+              : rawSlug.replace(/^wiki\//, '').replace(/\.md$/i, '');
+          const openWikiBtn = wikiSlug
+            ? `<button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" data-open-wiki="${escapeAttr(wikiSlug)}">${escapeHtml(t(lang, 'org.diff.openWiki'))}</button>`
+            : '';
+          const hasBefore = Boolean(c.beforeTitle || c.beforeSummary);
+          const bodyHtml = hasBefore
+            ? `<div class="ml-org-diff-grid"><div class="ml-org-diff-col is-wiki-before"><div class="ml-org-diff-cap">${escapeHtml(
+                t(lang, 'org.diff.wikiBefore')
+              )}</div><div class="ml-org-diff-wiki-old">${escapeHtml(
+                c.beforeTitle || c.afterTitle || ''
+              )}</div>${
+                c.beforeSummary
+                  ? `<div class="ml-org-diff-sub">${escapeHtml(c.beforeSummary)}</div>`
+                  : ''
+              }</div><div class="ml-org-diff-col is-after"><div class="ml-org-diff-cap">${escapeHtml(
+                t(lang, 'org.diff.wikiAfter')
+              )}</div><div class="ml-org-diff-new">${escapeHtml(
+                c.afterTitle || rawSlug || ''
+              )}</div>${
+                c.afterSummary
+                  ? `<div class="ml-org-diff-sub">${escapeHtml(c.afterSummary)}</div>`
+                  : ''
+              }</div></div>`
+            : `<div class="ml-org-diff-col is-after"><div class="ml-org-diff-cap">${escapeHtml(
+                t(lang, 'org.diff.wikiCap')
+              )}</div><div class="ml-org-diff-new">${escapeHtml(
+                c.afterTitle || rawSlug || ''
+              )}</div>${
+                c.afterSummary
+                  ? `<div class="ml-org-diff-sub">${escapeHtml(c.afterSummary)}</div>`
+                  : ''
+              }</div>`;
+          return `<div class="ml-org-change-card"><div class="ml-org-change-head"><div class="ml-org-change-head-left">${renderAuditKindTagHtml('wiki', lang)}${scopeHtml}${
+            rawSlug ? `<span class="ml-org-change-id">${escapeHtml(rawSlug)}</span>` : ''
+          }</div>${openWikiBtn}</div>${
+            c.reason ? `<div class="ml-org-change-reason">${escapeHtml(c.reason)}</div>` : ''
+          }${bodyHtml}</div>`;
+        }
+
         const idLabel =
           c.sourceId && c.targetId
             ? `#${c.sourceId} → #${c.targetId}`
             : c.oldId && c.newId
               ? `#${c.oldId} → #${c.newId}`
               : c.targetId
-                ? c.kind === 'wiki'
-                  ? c.targetId
-                  : `#${c.targetId}`
+                ? `#${c.targetId}`
                 : '';
-        const inspectId = c.kind === 'wiki' ? '' : c.newId || c.targetId || '';
+        const inspectId = c.newId || c.targetId || '';
         const inspectBtn = inspectId
           ? `<button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" data-select-memory="${escapeAttr(inspectId)}" data-switch-memories="1">${escapeHtml(t(lang, 'org.diff.viewSource'))}</button>`
           : '';
+        const hasBeforeInfo = Boolean(c.beforeTitle || c.beforeSummary);
+        const diffBodyHtml = hasBeforeInfo
+          ? `<div class="ml-org-diff-grid"><div class="ml-org-diff-col is-before"><div class="ml-org-diff-cap">${escapeHtml(
+              t(lang, 'org.diff.before')
+            )}</div><div class="ml-org-diff-old">${escapeHtml(c.beforeTitle || '—')}</div>${
+              c.beforeSummary
+                ? `<div class="ml-org-diff-sub">${escapeHtml(c.beforeSummary)}</div>`
+                : ''
+            }</div><div class="ml-org-diff-col is-after"><div class="ml-org-diff-cap">${escapeHtml(
+              t(lang, 'org.diff.after')
+            )}</div><div class="ml-org-diff-new">${escapeHtml(c.afterTitle || '—')}</div>${
+              c.afterSummary
+                ? `<div class="ml-org-diff-sub">${escapeHtml(c.afterSummary)}</div>`
+                : ''
+            }</div></div>`
+          : `<div class="ml-org-diff-col is-after"><div class="ml-org-diff-cap">${escapeHtml(
+              t(lang, 'org.diff.after')
+            )}</div><div class="ml-org-diff-new">${escapeHtml(c.afterTitle || '—')}</div>${
+              c.afterSummary
+                ? `<div class="ml-org-diff-sub">${escapeHtml(c.afterSummary)}</div>`
+                : ''
+            }</div>`;
         return `<div class="ml-org-change-card"><div class="ml-org-change-head"><div class="ml-org-change-head-left">${renderAuditKindTagHtml(c.kind, lang)}${scopeHtml}${
           idLabel ? `<span class="ml-org-change-id">${escapeHtml(idLabel)}</span>` : ''
         }</div>${inspectBtn}</div>${
           c.reason ? `<div class="ml-org-change-reason">${escapeHtml(c.reason)}</div>` : ''
-        }<div class="ml-org-diff-grid"><div class="ml-org-diff-col is-before"><div class="ml-org-diff-cap">${escapeHtml(
-          t(lang, 'org.diff.before')
-        )}</div><div class="ml-org-diff-old">${escapeHtml(c.beforeTitle || '—')}</div>${
-          c.beforeSummary
-            ? `<div class="ml-org-diff-sub">${escapeHtml(c.beforeSummary)}</div>`
-            : ''
-        }</div><div class="ml-org-diff-col is-after"><div class="ml-org-diff-cap">${escapeHtml(
-          t(lang, 'org.diff.after')
-        )}</div><div class="ml-org-diff-new">${escapeHtml(c.afterTitle || '—')}</div>${
-          c.afterSummary
-            ? `<div class="ml-org-diff-sub">${escapeHtml(c.afterSummary)}</div>`
-            : ''
-        }</div></div></div>`;
+        }${diffBodyHtml}</div>`;
       })
       .join('')}</div>`;
   }

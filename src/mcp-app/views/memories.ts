@@ -25,6 +25,7 @@ import {
 import {
   cleanTakeawayFallback,
   formatLockElapsed,
+  formatReviewReason,
 } from '../modules/helpers.js';
 import {
   buildMemoryTopicLookup,
@@ -137,7 +138,7 @@ export function renderMemoryDetailContent(opts?: {
   }`;
   const reviewBannerHtml =
     !isSample && m.needsReview
-      ? `<div class="ml-gov-review-banner"><div><strong>${ht('gov.reviewBannerTitle')}</strong><div style="margin-top:2px;color:var(--t2);">${escapeHtml(m.reviewReason?.trim() || tr('gov.reviewBannerDefault'))}</div></div>${btn(`data-clear-review="${escapeAttr(m.id)}"${state.flagReviewBusy ? ' disabled' : ''}`, ht('gov.clearReview'))}</div>`
+      ? `<div class="ml-gov-review-banner"><div><strong>${ht('gov.reviewBannerTitle')}</strong><div style="margin-top:2px;color:var(--t2);">${escapeHtml(formatReviewReason(m.reviewReason, state.lang) || tr('gov.reviewBannerDefault'))}</div></div>${btn(`data-clear-review="${escapeAttr(m.id)}"${state.flagReviewBusy ? ' disabled' : ''}`, ht('gov.clearReview'))}</div>`
       : '';
   const flagReviewFormHtml =
     !isSample && state.flagReviewOpen && !m.needsReview

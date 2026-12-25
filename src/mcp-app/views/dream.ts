@@ -100,6 +100,17 @@ export function renderOrganizeCompareStripHtml(detail: DreamAuditRunDetailLike):
   return `<div class="ml-org-compare-strip"><div class="ml-org-metric"><div class="ml-org-metric-label">${ht('org.kpi.activeLabel')}</div><div class="ml-org-metric-val"><span>${detail.before.active}</span><span class="ml-org-arrow">→</span><span>${detail.after.active}</span>${deltaHtml}</div><div class="ml-org-metric-hint">${ht('org.kpi.activeHint', { added: detail.counts.added, merged: detail.counts.merged, archived: detail.counts.archived })}</div></div><div class="ml-org-metric"><div class="ml-org-metric-label">${ht('org.kpi.evoLabel')}</div><div class="ml-org-metric-val">${ht('org.kpi.evoVal', { superseded: detail.counts.superseded, archived: detail.counts.archived })}</div><div class="ml-org-metric-hint">${ht('org.kpi.evoHint')}</div></div><div class="ml-org-metric"><div class="ml-org-metric-label">${ht('org.kpi.wikiLabel')}</div><div class="ml-org-metric-val">${ht('org.kpi.wikiVal', { pages: detail.after.wikiPages, lines: detail.after.memoryMdLines })}</div><div class="ml-org-metric-hint">${ht('org.kpi.wikiHint', { kb: formatKbCompact(detail.after.memoryMdBytes) })}</div></div><div class="ml-org-metric"><div class="ml-org-metric-label">${ht('org.kpi.engineLabel')}</div><div class="ml-org-metric-val">${escapeHtml(tokText)}</div><div class="ml-org-metric-hint">${escapeHtml(engineHint)}</div></div></div>`;
 }
 
+function buildMemoryTitleMap(): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  for (const m of state.allMemories) {
+    if (m.id && m.title) map.set(m.id, m.title);
+  }
+  for (const m of state.memories) {
+    if (m.id && m.title && !map.has(m.id)) map.set(m.id, m.title);
+  }
+  return map;
+}
+
 export function renderOrganizeDetailPaneHtml(selectedRun: DreamRunRecordLike | null): string {
   const mobileBackHtml = `<div class="ml-org-mobile-back"><button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" data-org-back="1">${ht('org.backToRuns')}</button></div>`;
   const previewBannerHtml = state.dreamReport
@@ -107,7 +118,8 @@ export function renderOrganizeDetailPaneHtml(selectedRun: DreamRunRecordLike | n
         state.dreamReport,
         state.lang,
         state.dreamBusy,
-        state.dreamHeliumNotice
+        state.dreamHeliumNotice,
+        buildMemoryTitleMap()
       )
     : renderDreamHeliumNoticeHtml();
 
@@ -217,7 +229,8 @@ export function renderOrganizeView(): string {
           state.dreamReport,
           state.lang,
           state.dreamBusy,
-          state.dreamHeliumNotice
+          state.dreamHeliumNotice,
+          buildMemoryTitleMap()
         )
       : renderDreamHeliumNoticeHtml();
     return `${topControlBarHtml}${healthAndCircuitHtml}${lockBannerHtml}${topNoticeHtml}<div class="ml-org-empty-wrap"><div class="ml-org-empty-card"><div class="ml-org-empty-icon" aria-hidden="true">✦</div><h3>${ht('org.emptyTitle')}</h3><p>${ht('org.emptyDesc')}</p><div class="ml-org-empty-actions">${btn(`data-run-dream="rule"${dis}`, ht('circuit.runRuleDream'))}${btn(`data-dream-helium="1"${dis}`, ht('org.emptyAiRun'), 'ml-btn-primary ml-btn-sm')}</div></div></div>`;

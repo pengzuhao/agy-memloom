@@ -24,6 +24,7 @@ export {
   formatDurationCompact,
   formatKbCompact,
   formatLockElapsed,
+  formatReviewReason,
   getDefaultInboxRecTab,
   getFocusTriageQueue,
   getInboxQuickActionTargets,

@@ -18,6 +18,7 @@ import {
   formatDreamCadenceLabel,
   formatDurationCompact,
   formatKbCompact,
+  formatReviewReason,
   getDefaultInboxRecTab,
   getFocusTriageQueue,
   getInboxQuickActionTargets,
@@ -1751,5 +1752,107 @@ describe('UX, Race-Guard & Narrow-Pane Audit Regressions', () => {
     for (const m of scripts) {
       expect(() => new Function(m[1]!)).not.toThrow();
     }
+  });
+
+  it('renders wiki audit cards without empty Before boxes, humanizes dead-file-link in dry-run preview, and resolves titles', () => {
+    // 1. Wiki card without beforeTitle (historical record) must NOT render empty red Before box
+    const wikiDetail = {
+      runId: 'run-wiki-regression',
+      ranAt: '2026-12-25T17:41:29.059Z',
+      mode: 'rule' as const,
+      model: 'local-rules',
+      trigger: 'manual' as const,
+      summary: 'Rebuilt handbook pages',
+      estimatedInputTokens: 0,
+      estimatedOutputTokens: 0,
+      estimatedTotalTokens: 0,
+      toolCalls: 0,
+      before: { active: 10, archived: 0, superseded: 0, inbox: 0, wikiPages: 2, memoryMdLines: 20, memoryMdBytes: 800 },
+      after: { active: 10, archived: 0, superseded: 0, inbox: 0, wikiPages: 2, memoryMdLines: 20, memoryMdBytes: 800 },
+      counts: { added: 0, merged: 0, superseded: 0, archived: 0, cleaned: 0, wiki: 2 },
+      changes: [
+        {
+          id: 'chg-wiki-legacy',
+          kind: 'wiki' as const,
+          scope: 'global',
+          targetId: 'global',
+          afterTitle: 'wiki/global.md',
+          reason: 'Compiled wiki page wiki/global.md (167 memories)',
+        },
+        {
+          id: 'chg-wiki-recompiled',
+          kind: 'wiki' as const,
+          scope: 'project:agy-pet',
+          targetId: 'project-agy-pet',
+          beforeTitle: 'wiki/project-agy-pet.md',
+          beforeSummary: '40 lines · 2.1 KB',
+          afterTitle: 'wiki/project-agy-pet.md',
+          afterSummary: '48 lines · 2.5 KB · 19 memories',
+          reason: 'Compiled wiki page wiki/project-agy-pet.md (19 memories)',
+        },
+      ],
+    };
+
+    const legacyOnly = { ...wikiDetail, changes: [wikiDetail.changes[0]!] };
+    const legacyHtml = renderOrganizeChangesHtml(legacyOnly, 'all', 'zh', null);
+    expect(legacyHtml).not.toContain('ml-org-diff-col is-before');
+    expect(legacyHtml).not.toContain('>整理前<');
+    expect(legacyHtml).toContain('已重编手册页');
+    expect(legacyHtml).toContain('data-open-wiki="global"');
+    expect(legacyHtml).toContain('打开手册 ↗');
+
+    const recompiledOnly = { ...wikiDetail, changes: [wikiDetail.changes[1]!] };
+    const recompiledHtml = renderOrganizeChangesHtml(recompiledOnly, 'all', 'zh', null);
+    expect(recompiledHtml).toContain('is-wiki-before');
+    expect(recompiledHtml).toContain('重编前');
+    expect(recompiledHtml).toContain('40 lines · 2.1 KB');
+    expect(recompiledHtml).toContain('重编后');
+    expect(recompiledHtml).toContain('48 lines · 2.5 KB · 19 memories');
+    expect(recompiledHtml).toContain('data-open-wiki="project-agy-pet"');
+
+    // 2. Humanize internal reviewReason codes in ZH & EN, preserving custom text
+    expect(formatReviewReason('dead-file-link', 'zh')).toContain('失效的本地文件链接');
+    expect(formatReviewReason('truncated-content', 'zh')).toContain('截断标记');
+    expect(formatReviewReason('truncated-content; dead-file-link', 'zh')).toContain('失效的本地文件链接');
+    expect(formatReviewReason('dead-file-link', 'en')).toContain('Broken local file link');
+    expect(formatReviewReason('Custom manual note', 'zh')).toBe('Custom manual note');
+
+    // 3. Dry-run preview semanticQueue displays titles (explicit or titleById fallback), kind badges, humanized reasons, and >6 overflow hint
+    const titleLookup = new Map<string, string>([['mem-fallback-2', 'Fallback Title From Catalog']]);
+    const queueItems = Array.from({ length: 8 }, (_, idx) => ({
+      kind: 'needs_review' as const,
+      memoryIds: [idx === 1 ? 'mem-fallback-2' : `mem-dead-${idx}`],
+      ...(idx === 1 ? {} : { titles: [`Broken Link Memory #${idx}`] }),
+      scope: 'project:agy-pet',
+      reason: idx === 0 ? 'dead-file-link' : idx === 1 ? 'truncated-content; dead-file-link' : 'dead-file-link',
+    }));
+    const previewHtml = renderDreamReportCardHtml(
+      {
+        ranAt: '2026-12-25T17:41:29.059Z',
+        dryRun: true,
+        skipped: false,
+        scannedMemories: 50,
+        normalizedDates: 0,
+        duplicatePairsFound: 0,
+        mergesApplied: 0,
+        conflictsDetected: 0,
+        memoryMdLines: 57,
+        wikiPagesCompiled: [],
+        actions: [],
+        summary: 'Dry run preview',
+        durationMs: 120,
+        semanticQueue: queueItems,
+      },
+      'zh',
+      false,
+      null,
+      titleLookup
+    );
+    expect(previewHtml).toContain('Broken Link Memory #0');
+    expect(previewHtml).toContain('Fallback Title From Catalog');
+    expect(previewHtml).toContain('失效的本地文件链接');
+    expect(previewHtml).toContain('待复核');
+    expect(previewHtml).not.toContain('>dead-file-link<');
+    expect(previewHtml).toContain('仅展示前 6 条，共 8 条待语义处理');
   });
 });

@@ -687,4 +687,67 @@ describe('Antigravity Plugin Dreamer Audit Prompt Contract', () => {
       await ctx.close();
     }
   });
+
+  it('loads >50 inbox items in app_bootstrap without truncating and records wiki before-metrics + semanticQueue titles', async () => {
+    const vaultDir = await createTempVaultDir();
+    const ctx = await openMcpPair(vaultDir);
+    try {
+      // Seed 55 inbox items (reproduces the >50 truncation bug where 5 items stayed behind)
+      for (let i = 0; i < 55; i++) {
+        await ctx.engine.save({
+          title: `Decision #${String(i + 1).padStart(2, '0')}: Use connection pooling for service-${i}`,
+          content: `Always configure PgBouncer max_client_conn >= 200 and verify pool stats on service-${i}.`,
+          type: 'decision',
+          scope: 'project:billing',
+          status: 'inbox',
+          confidence: 0.9,
+        });
+      }
+
+      const bootRes = (await ctx.client.callTool({
+        name: 'app_bootstrap',
+        arguments: { probeOllama: false },
+      })) as any;
+      expect(bootRes.isError).not.toBe(true);
+      const bootData = bootRes.structuredContent as {
+        stats: { inbox: number };
+        inboxItems: Array<{ id: string }>;
+      };
+      expect(bootData.stats.inbox).toBe(55);
+      expect(bootData.inboxItems.length).toBe(55);
+
+      // Seed an active memory with dead local link so Dream flags it & emits titles in semanticQueue
+      await ctx.engine.save({
+        title: 'Retired Skill Reference Rule',
+        content: 'Legacy note pointing to [old](file:///tmp/memloom-nonexistent-audit-test-path.md).',
+        type: 'rule',
+        scope: 'global',
+        status: 'active',
+        verified: true,
+      });
+
+      // Run 1 creates wiki/global.md and flags dead-file-link
+      const r1 = await ctx.engine.dream({ force: true, ruleOnly: true, compileWiki: true });
+      expect(r1.runId).toBeTruthy();
+
+      // Run 2 recompiles existing wiki/global.md -> should capture beforeTitle & beforeSummary,
+      // and dry-run semanticQueue should include human-readable titles alongside dead-file-link
+      const dry = await ctx.engine.dream({ force: true, dryRun: true, ruleOnly: true });
+      const flagged = dry.semanticQueue?.find((sq) => sq.reason === 'dead-file-link');
+      expect(flagged).toBeDefined();
+      expect(flagged?.titles).toEqual(['Retired Skill Reference Rule']);
+
+      const r2 = await ctx.engine.dream({ force: true, ruleOnly: true, compileWiki: true });
+      const detail2 = await loadDreamAuditRun(vaultDir, r2.runId!);
+      const globalWikiChange = detail2?.changes.find(
+        (c) => c.kind === 'wiki' && c.targetId === 'global'
+      );
+      expect(globalWikiChange?.beforeTitle).toBe('wiki/global.md');
+      expect(globalWikiChange?.beforeSummary).toMatch(/lines · .* KB/);
+      expect(globalWikiChange?.afterTitle).toBe('wiki/global.md');
+      expect(globalWikiChange?.afterSummary).toMatch(/lines · .* KB/);
+    } finally {
+      await ctx.close();
+    }
+  });
 });

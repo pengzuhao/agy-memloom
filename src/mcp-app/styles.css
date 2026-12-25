@@ -3563,12 +3563,54 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .ml-dream-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 3px 0;
+  padding: 5px 0;
   color: var(--t2);
+  border-bottom: 1px dashed var(--b1);
+}
+
+.ml-dream-row:last-of-type {
+  border-bottom: none;
+}
+
+.ml-dream-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ml-dream-sq-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ml-dream-sq-title {
+  color: var(--t1);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 420px;
+}
+
+.ml-dream-sq-reason {
+  color: var(--t2);
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.ml-dream-sq-more {
+  color: var(--t3);
+  font-size: 11.5px;
+  padding-top: 4px;
 }
 
 .ml-om-sessions {
@@ -5534,6 +5576,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-color: var(--danger-border);
 }
 
+.ml-org-diff-col.is-wiki-before {
+  background: var(--bg1);
+  border-color: var(--b1);
+}
+
 .ml-org-diff-col.is-after {
   background: rgba(69, 178, 124, 0.06);
   border-color: var(--ok-border);
@@ -5551,6 +5598,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--status-danger);
 }
 
+.ml-org-diff-col.is-wiki-before .ml-org-diff-cap {
+  color: var(--t3);
+}
+
 .ml-org-diff-col.is-after .ml-org-diff-cap {
   color: var(--status-ok);
 }
@@ -5559,6 +5610,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--t2);
   text-decoration: line-through;
   text-decoration-color: rgba(222, 106, 106, 0.55);
+  line-height: 1.45;
+}
+
+.ml-org-diff-wiki-old {
+  color: var(--t2);
   line-height: 1.45;
 }
 

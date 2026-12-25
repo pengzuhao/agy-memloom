@@ -73,16 +73,30 @@ export async function handleTriage(
       action,
       ...(edits ? { edits } : {}),
     });
-    const okCount = res.results.filter((r) => r.ok).length;
-    const msgKey: I18nKey =
-      action === 'approve'
-        ? 'toast.triageApproved'
-        : action === 'archive'
-        ? 'toast.triageArchived'
-        : 'toast.triageDismissed';
-    showToast(customToast ?? tr(msgKey, { count: okCount }));
-    for (const id of ids) state.inboxSelectedIds.delete(id);
-    if (state.inboxEditingId && ids.includes(state.inboxEditingId)) {
+    const okResults = res.results.filter((r) => r.ok);
+    const failedResults = res.results.filter((r) => !r.ok);
+    const okCount = okResults.length;
+    if (failedResults.length > 0) {
+      showToast(
+        tr('toast.triagePartialFail', {
+          ok: okCount,
+          failed: failedResults.length,
+          error: failedResults[0]?.error || 'unknown error',
+        }),
+        true
+      );
+    } else {
+      const msgKey: I18nKey =
+        action === 'approve'
+          ? 'toast.triageApproved'
+          : action === 'archive'
+          ? 'toast.triageArchived'
+          : 'toast.triageDismissed';
+      showToast(customToast ?? tr(msgKey, { count: okCount }));
+    }
+    const succeededIds = new Set(okResults.map((r) => r.id));
+    for (const id of succeededIds) state.inboxSelectedIds.delete(id);
+    if (state.inboxEditingId && succeededIds.has(state.inboxEditingId)) {
       state.inboxEditingId = null;
     }
     if (state.inboxViewMode === 'focus' && ids.length === 1) {

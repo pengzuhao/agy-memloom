@@ -808,6 +808,8 @@ export type DreamSemanticCandidateKind =
 export interface DreamSemanticCandidate {
   kind: DreamSemanticCandidateKind;
   memoryIds: string[];
+  /** Human-readable titles matching `memoryIds` (for UI dry-run preview & audit clarity). */
+  titles?: string[];
   scope: string;
   reason: string;
   similarity?: number;

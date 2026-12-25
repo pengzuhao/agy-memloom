@@ -128,6 +128,14 @@ function sanitizeSemanticQueue(raw: unknown): DreamSemanticCandidate[] {
       scope,
       reason,
     };
+    if (Array.isArray(obj.titles)) {
+      const titles = obj.titles
+        .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        .map((t) => t.trim());
+      if (titles.length > 0) {
+        candidate.titles = titles;
+      }
+    }
     if (typeof obj.similarity === 'number' && Number.isFinite(obj.similarity)) {
       candidate.similarity = Math.round(obj.similarity * 1000) / 1000;
     }

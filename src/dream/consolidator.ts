@@ -940,6 +940,7 @@ export class DreamEngine {
           pushSemanticCandidate({
             kind: 'needs_review',
             memoryIds: [entry.id],
+            titles: [entry.title],
             scope: entry.scope,
             reason: entry.reviewReason?.trim() || `Flagged for review: "${entry.title}"`,
           });
@@ -951,6 +952,7 @@ export class DreamEngine {
           pushSemanticCandidate({
             kind: 'semantic_conflict',
             memoryIds: [conflict.older.id, conflict.newer.id],
+            titles: [conflict.older.title, conflict.newer.title],
             scope: conflict.older.scope,
             reason: conflict.reason,
             similarity: conflict.similarity,
@@ -963,6 +965,7 @@ export class DreamEngine {
           pushSemanticCandidate({
             kind: 'semantic_duplicate',
             memoryIds: [dup.target.id, dup.duplicate.id],
+            titles: [dup.target.title, dup.duplicate.title],
             scope: dup.target.scope,
             reason: dup.reason,
             similarity: dup.similarity,
@@ -975,6 +978,7 @@ export class DreamEngine {
           pushSemanticCandidate({
             kind: 'semantic_duplicate',
             memoryIds: [med.target.id, med.duplicate.id],
+            titles: [med.target.title, med.duplicate.title],
             scope: med.target.scope,
             reason: med.reason,
             similarity: med.similarity,
@@ -1011,6 +1015,7 @@ export class DreamEngine {
           pushSemanticCandidate({
             kind: 'scope_review',
             memoryIds: [current.id],
+            titles: [current.title],
             scope: current.scope,
             reason: `Candidate to abstract/promote ${current.type} from "${current.scope}" to "global" (no concrete repo URL/path found; keep project-scoped if truly repo-coupled)`,
           });
@@ -1020,6 +1025,7 @@ export class DreamEngine {
           pushSemanticCandidate({
             kind: 'scope_review',
             memoryIds: [current.id],
+            titles: [current.title],
             scope: current.scope,
             reason: `Candidate to bind ${current.type} from "global" to "${concreteProjectScope}" (concrete project/repo reference found; keep "global" only if truly cross-project)`,
           });
@@ -1060,11 +1066,32 @@ export class DreamEngine {
         },
       });
 
+      const readWikiMetrics = async (
+        absFilePath: string
+      ): Promise<{ lines: number; bytes: number } | null> => {
+        try {
+          const prev = await fs.readFile(absFilePath, 'utf8');
+          const trimmed = prev.replace(/\r?\n$/, '');
+          return {
+            lines: trimmed ? trimmed.split(/\r?\n/).length : 0,
+            bytes: Buffer.byteLength(prev, 'utf8'),
+          };
+        } catch {
+          return null;
+        }
+      };
+      const formatMetrics = (lines: number, bytes: number): string =>
+        `${lines} lines · ${(bytes / 1024).toFixed(1)} KB`;
+
       const wikiPagesCompiled: string[] = [];
       if (compileWiki) {
         for (const page of wikiCompilation.pages) {
           const absWikiPath = resolveSafeVaultPath(this.vault.root, page.filePath);
           if (!dryRun) {
+            const prevMetrics = await readWikiMetrics(absWikiPath);
+            const nextTrimmed = page.content.replace(/\r?\n$/, '');
+            const nextLines = nextTrimmed ? nextTrimmed.split(/\r?\n/).length : 0;
+            const nextBytes = Buffer.byteLength(page.content, 'utf8');
             await atomicWriteFile(absWikiPath, page.content);
             touchedFilePaths.add(page.filePath);
             wikiPagesCompiled.push(page.filePath);
@@ -1072,7 +1099,14 @@ export class DreamEngine {
               kind: 'wiki',
               scope: page.scope,
               targetId: page.slug,
+              ...(prevMetrics
+                ? {
+                    beforeTitle: page.filePath,
+                    beforeSummary: formatMetrics(prevMetrics.lines, prevMetrics.bytes),
+                  }
+                : {}),
               afterTitle: page.filePath,
+              afterSummary: `${formatMetrics(nextLines, nextBytes)} · ${page.memoryIds.length} memories`,
               reason: `Compiled wiki page ${page.filePath} (${page.memoryIds.length} memories)`,
             });
           }
@@ -1094,6 +1128,9 @@ export class DreamEngine {
         if (opsIndex.includedCount > 0) {
           const absOpsPath = resolveSafeVaultPath(this.vault.root, opsIndex.filePath);
           if (!dryRun) {
+            const prevMetrics = await readWikiMetrics(absOpsPath);
+            const nextTrimmed = opsIndex.content.replace(/\r?\n$/, '');
+            const nextLines = nextTrimmed ? nextTrimmed.split(/\r?\n/).length : 0;
             await atomicWriteFile(absOpsPath, opsIndex.content);
             touchedFilePaths.add(opsIndex.filePath);
             wikiPagesCompiled.push(opsIndex.filePath);
@@ -1101,7 +1138,14 @@ export class DreamEngine {
               kind: 'wiki',
               scope: 'ops',
               targetId: opsIndex.slug,
+              ...(prevMetrics
+                ? {
+                    beforeTitle: opsIndex.filePath,
+                    beforeSummary: formatMetrics(prevMetrics.lines, prevMetrics.bytes),
+                  }
+                : {}),
               afterTitle: opsIndex.filePath,
+              afterSummary: `${formatMetrics(nextLines, opsIndex.byteLength)} · ${opsIndex.includedCount} verified postmortems/rules`,
               reason: `Compiled ops index ${opsIndex.filePath} (${opsIndex.includedCount} verified postmortems/rules)`,
             });
           }

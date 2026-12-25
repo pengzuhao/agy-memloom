@@ -134,7 +134,7 @@ export function registerAppMemoryTools(
         ] = await Promise.all([
           engine.stats(),
           engine.getIndexCatalog({ limit }),
-          buildInboxWithSimilar(engine, { limit: 50, force: false, useLlm: false }),
+          buildInboxWithSimilar(engine, { limit: 500, force: false, useLlm: false }),
           engine.listConnectors(),
           engine.getEmbeddingStatus({ probeOllama: args.probeOllama !== false }),
           engine.readMemoryMd(),
@@ -909,14 +909,14 @@ export function registerAppMemoryTools(
       inputSchema: {
         force: z.boolean().optional(),
         useLlm: z.boolean().optional(),
-        limit: z.number().int().min(1).max(200).optional(),
+        limit: z.number().int().min(1).max(1000).optional(),
       },
       _meta: APP_ONLY_META,
     },
     async (args) => {
       try {
         const evaluated = await buildInboxWithSimilar(engine, {
-          limit: args.limit ?? 100,
+          limit: args.limit ?? 500,
           force: args.force ?? true,
           useLlm: args.useLlm ?? true,
         });

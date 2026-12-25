@@ -252,7 +252,7 @@ export async function buildInboxWithSimilar(
       : [];
 
   const evaluated = await engine.evaluateInbox({
-    limit: options?.limit ?? 50,
+    limit: options?.limit ?? 500,
     force: options?.force ?? false,
     useLlm: options?.useLlm ?? false,
   });

@@ -185,7 +185,7 @@ export function renderInboxListHtml(activeTab: 'keep' | 'discard'): string {
 }
 
 export function renderImportSubbarHtml(inboxRightControlsHtml: string): string {
-  const inboxCount = state.inboxItems.length;
+  const inboxCount = Math.max(state.stats?.inbox ?? 0, state.inboxItems.length);
   const sub = state.importSubView;
   const rightHtml =
     sub === 'add'
@@ -233,7 +233,13 @@ export function renderImportView(): string {
 
     const inboxRightHtml = `<div class="ml-segmented" role="tablist" aria-label="Inbox recommendations"><button type="button" role="tab" aria-selected="${activeTab === 'keep' ? 'true' : 'false'}" class="ml-seg-tab ${activeTab === 'keep' ? 'is-active' : ''}" data-inbox-rec-tab="keep"><span class="ml-dot-ok" aria-hidden="true"></span><span>${ht('inbox.segKeep', { count: counts.keep })}</span></button><button type="button" role="tab" aria-selected="${activeTab === 'discard' ? 'true' : 'false'}" class="ml-seg-tab ${activeTab === 'discard' ? 'is-active' : ''}" data-inbox-rec-tab="discard"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--t3);" aria-hidden="true"></span><span>${ht('inbox.segIgnore', { count: counts.discard })}</span></button></div><label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--t2);cursor:pointer;user-select:none;"><input type="checkbox" id="ml-inbox-select-all" ${allSelected ? 'checked' : ''} /><span>${ht('inbox.selectAllFraction', { checked: checkedInList.length, total: visibleList.length })}</span></label>${contextualActionsHtml}${btn(`data-inbox-analyze="1"${state.inboxAnalyzing || state.inboxBusy ? ' disabled' : ''}`, escapeHtml(state.inboxAnalyzing ? tr('inbox.analyzing') : tr('inbox.aiReevalShort')), 'ml-btn-ghost ml-btn-sm')}`;
 
-    return `${renderImportSubbarHtml(inboxRightHtml)}${confirmBarHtml}<div class="ml-inbox-stage" style="padding:0;overflow:hidden;display:flex;flex-direction:column;">${
+    const totalVaultInbox = Math.max(state.stats?.inbox ?? 0, state.inboxItems.length);
+    const truncatedBannerHtml =
+      totalVaultInbox > state.inboxItems.length
+        ? `<div class="ml-banner ml-banner-info" style="margin:8px 14px 0;"><span>${ht('inbox.truncatedBanner', { loaded: state.inboxItems.length, total: totalVaultInbox })}</span></div>`
+        : '';
+
+    return `${renderImportSubbarHtml(inboxRightHtml)}${truncatedBannerHtml}${confirmBarHtml}<div class="ml-inbox-stage" style="padding:0;overflow:hidden;display:flex;flex-direction:column;">${
       state.inboxViewMode === 'focus'
         ? renderInboxFocusHtml()
         : renderInboxListHtml(activeTab)
