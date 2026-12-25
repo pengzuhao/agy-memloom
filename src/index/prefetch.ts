@@ -11,10 +11,13 @@ import type {
   PrefetchItem,
   PrefetchQuery,
   PrefetchResult,
+  SearchResult,
 } from '../types.js';
 import {
+  applyMmrDiversification,
   executeHybridSearch,
   extractContentQueryUnits,
+  matchesAnchorInQuery,
   type ExecuteHybridSearchOptions,
 } from './search.js';
 import {
@@ -27,12 +30,94 @@ import {
 } from './sqlite-index.js';
 import { buildFtsQueries } from './tokenizer.js';
 
+/** Default Hit-zone item limit (MMR-diversified top-3). */
+export const DEFAULT_PREFETCH_LIMIT = 3;
+/** Default compact per-turn prefetch token budget (<= 350 tokens). */
+export const DEFAULT_PREFETCH_COMPACT_MAX_TOKENS = 350;
+/** Tri-Zone Hit floor (`top1 >= 0.62` or `exactAnchorHit`). */
+export const TRI_ZONE_HIT_THRESHOLD = 0.62;
+/** Tri-Zone Grey floor (`0.48 <= top1 < 0.62` and `top1 - median >= 0.12`). */
+export const TRI_ZONE_GREY_THRESHOLD = 0.48;
+/** Minimum standout margin above background median required for Grey zone L1 pointer injection. */
+export const TRI_ZONE_GREY_GAP = 0.12;
+
 const CJK_CHAR_RE =
   /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af\uff00-\uffef]/g;
 
-/** Pure conversational chitchat / acknowledgements that should always abstain cleanly. */
+/** Pure conversational chitchat / acknowledgements / tiny editor requests that should always abstain cleanly. */
 const CHITCHAT_ONLY_RE =
-  /^(?:(?:hi|hello|hey|yo|ok|okay|sure|great|nice|thanks|thank you|thx|got it|sounds good|sounds great|good morning|good afternoon|good evening|good night|bye|goodbye|see you|lol|haha|cool|awesome|perfect|yes|no|yep|nope|how are you(?: doing)?(?: today)?|你好(?:呀|啊|吗)?|早上好|下午好|晚上好|在吗|谢谢|感谢|好的|好哒|收到|明白|了解|太棒了|继续保持|哈哈+|嗯+|哦+|再见|拜拜)[\s,!?.，。！？~～]*)+$/i;
+  /^(?:(?:hi|hello|hey|yo|ok|okay|sure|great|nice|thanks|thank you|thx|got it|sounds good|sounds great|good morning|good afternoon|good evening|good night|bye|goodbye|see you|lol|haha|cool|awesome|perfect|yes|no|yep|nope|continue|go ahead|next|how are you(?: doing)?(?: today)?|你好(?:呀|啊|吗)?|早上好|下午好|晚上好|在吗|谢谢|感谢|好的|好哒|好的谢谢|好谢谢|收到|明白|明白了|知道了|了解|太棒了|继续|继续吧|继续保持|下一步|没问题|可以|行|哈哈+|嗯+|哦+|再见|拜拜|帮我改个变量名|改个变量名|重命名一下|换个名字)[\s,!?.，。！？~～]*)+$/i;
+
+/** Conversational filler words not counted as technical/meaningful tokens in pre-query skip. */
+const CONVERSATIONAL_FILLER_TOKENS = new Set<string>([
+  '帮我', '帮忙', '请帮', '一下', '一个', '这个', '那个', '改个', '换个',
+  '变量', '变量名', '名字', '好的', '谢谢', '感谢', '继续', '收到', '明白',
+  '了解', '可以', '看看', '开始', '结束', '完了', '好了', '行吧', '没问题',
+  'rename', 'variable', 'continue', 'please', 'thanks', 'thank', 'hello',
+  'okay', 'sure', 'great', 'nice', 'next', 'done', 'good',
+]);
+
+/** High-precision technical/ops anchors, error codes, paths, IPs, flags, and domain terms. */
+const TECHNICAL_ERROR_OR_CODE_RE =
+  /\b(?:HTTP\s*[45]\d\d|[45]\d\d|E[A-Z]{3,16}|ERR_[A-Z0-9_]{3,}|SQLITE_[A-Z_]{3,}|OOMKilled|CrashLoopBackOff|ImagePullBackOff|ErrImagePull|SIGKILL|SIGTERM|SIGSEGV|40P01|42P05|ORA-\d{4,5}|exit\s+code\s+\d+)\b/i;
+
+const TECHNICAL_SYNTAX_ANCHOR_RE =
+  /(?:^|[\s(`'"])(?:\\[a-zA-Z][a-zA-Z0-9_-]{2,}|--[a-zA-Z0-9][a-zA-Z0-9-]{2,}|\/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+|\[[a-zA-Z][a-zA-Z0-9_-]*[._:][a-zA-Z0-9_.-]+\])/;
+
+const TECHNICAL_IPV4_OR_HOST_RE =
+  /\b(?:\d{1,3}\.\d{1,3}\.(?:\d{1,3}|x)\.(?:\d{1,3}|x)(?:\/\d{1,2})?|[a-z0-9-]+\.(?:internal|local|prod|dev|staging|com|org|net|io|cn|cloud|app)(?::\d{2,5})?)\b/i;
+
+const TECHNICAL_FILE_OR_IDENT_RE =
+  /(?:\b[a-zA-Z0-9._-]+\.(?:ts|tsx|js|mjs|cjs|py|go|rs|sh|yaml|yml|json|toml|ini|conf|sql|md|log)\b|\b[a-z][a-z0-9]*_[a-z0-9_]+\b|\b[a-z][a-z0-9]*-[a-z0-9]+-[a-z0-9-]+\b|\b[A-Z]{2,}[0-9_A-Z]+\b|\b[a-z]+[A-Z][a-zA-Z0-9]+\b)/;
+
+const TECHNICAL_DOMAIN_TERM_RE =
+  /\b(?:redis|sentinel|failover|deployment|deploy|rollout|rollback|canary|kubernetes|k8s|kubectl|helm|docker|container|pod|postgres|postgresql|pgbouncer|psql|pg_dump|sqlite|fts5|wal|nginx|envoy|ingress|gateway|proxy|kafka|coredns|ndots|dns|ssh|tls|ssl|cert|jwt|oauth|rbac|oom|cgroup|gomemlimit|cdn|alb|slb|rds|ecs|eci|ack|tke|sls|oss|ossutil|nas|vpc|fsalert|terraform|webhook|cron|backup|snapshot|restore|rebalance|quorum|timeout|deadlock|latency|aliyun|tccli|ferret9|crane|postmortem|runbook|bastion|pragma|memcached|prometheus|grafana)\b/i;
+
+const TRIVIAL_FLAG_ONLY_RE = /^--?(?:help|h|version|v)$/i;
+
+/**
+ * Return true if the query contains any technical anchor, error code, IP/domain,
+ * file path, syntax prefix, code identifier, or ops domain term.
+ */
+export function hasTechnicalQuerySignal(rawQuery: string): boolean {
+  const trimmed = rawQuery.trim();
+  if (!trimmed || TRIVIAL_FLAG_ONLY_RE.test(trimmed)) {
+    return false;
+  }
+  return (
+    TECHNICAL_ERROR_OR_CODE_RE.test(trimmed) ||
+    TECHNICAL_SYNTAX_ANCHOR_RE.test(trimmed) ||
+    TECHNICAL_IPV4_OR_HOST_RE.test(trimmed) ||
+    TECHNICAL_FILE_OR_IDENT_RE.test(trimmed) ||
+    TECHNICAL_DOMAIN_TERM_RE.test(trimmed)
+  );
+}
+
+/**
+ * Pre-query conversational skip:
+ * Returns true if the query is pure chitchat OR has `< 4` meaningful tokens AND
+ * 0 technical anchors / error codes / file paths / ops signals (skipping search with 0 tokens).
+ */
+export function shouldSkipConversationalQuery(
+  rawQuery: string,
+  contentUnits: string[]
+): boolean {
+  const trimmed = rawQuery.trim();
+  if (!trimmed || contentUnits.length === 0) {
+    return true;
+  }
+  if (CHITCHAT_ONLY_RE.test(trimmed)) {
+    return true;
+  }
+  if (hasTechnicalQuerySignal(trimmed)) {
+    return false;
+  }
+  const meaningful = contentUnits.filter((unit) => {
+    const lower = unit.trim().toLowerCase();
+    return lower.length > 0 && !CONVERSATIONAL_FILLER_TOKENS.has(lower);
+  });
+  return meaningful.length < 4;
+}
 
 interface PersistedSessionRecord {
   injectedIds: string[];
@@ -47,6 +132,8 @@ interface PersistedPrefetchFile {
 export interface SessionPrefetchTrackerOptions {
   /** Path to `<vault>/.memloom/prefetch-sessions.json` (or `:memory:` for ephemeral mode). */
   filePath?: string;
+  /** Optional SQLite store backing `prefetch_sessions` table for concurrent-safe persistence. */
+  store?: SqliteIndexStore;
   /** Maximum number of sessions retained in LRU order. Defaults to 200. */
   maxSessions?: number;
   /** Maximum number of memory IDs tracked per session. Defaults to 500. */
@@ -72,9 +159,13 @@ export function estimatePrefetchTokens(text: string): number {
  * Persisted, bounded-LRU tracker remembering which `memory_id`s have already
  * been injected into each `sessionId` so sidecar prefetch never spams duplicate
  * memories across consecutive turns.
+ *
+ * Supports SQLite `prefetch_sessions` storage (concurrent-safe) while staying
+ * 100% backwards-compatible with legacy `prefetch-sessions.json` callers.
  */
 export class SessionPrefetchTracker {
   readonly filePath?: string;
+  private readonly store?: SqliteIndexStore;
   private readonly maxSessions: number;
   private readonly maxIdsPerSession: number;
   private readonly sessionTtlMs: number;
@@ -86,6 +177,7 @@ export class SessionPrefetchTracker {
       options.filePath && options.filePath !== ':memory:'
         ? options.filePath
         : undefined;
+    this.store = options.store;
     this.maxSessions = Math.max(1, options.maxSessions ?? 200);
     this.maxIdsPerSession = Math.max(1, options.maxIdsPerSession ?? 500);
     this.sessionTtlMs = Math.max(1_000, options.sessionTtlMs ?? 7 * 86_400_000);
@@ -132,6 +224,9 @@ export class SessionPrefetchTracker {
   hasInjected(sessionId: string, memoryId: string): boolean {
     const sid = sessionId.trim();
     if (!sid) return false;
+    if (this.store?.hasPrefetchSessionInjected(sid, memoryId)) {
+      return true;
+    }
     const rec = this.sessions.get(sid);
     if (!rec) return false;
     return rec.injectedIds.includes(memoryId);
@@ -141,8 +236,19 @@ export class SessionPrefetchTracker {
   getInjectedIds(sessionId: string): string[] {
     const sid = sessionId.trim();
     if (!sid) return [];
+    const merged = new Set<string>();
+    if (this.store) {
+      for (const id of this.store.getPrefetchSessionIds(sid)) {
+        merged.add(id);
+      }
+    }
     const rec = this.sessions.get(sid);
-    return rec ? [...rec.injectedIds] : [];
+    if (rec) {
+      for (const id of rec.injectedIds) {
+        merged.add(id);
+      }
+    }
+    return Array.from(merged);
   }
 
   /** Record newly injected memory IDs for `sessionId`, enforce LRU/TTL bounds, and persist. */
@@ -150,7 +256,18 @@ export class SessionPrefetchTracker {
     const sid = sessionId.trim();
     if (!sid) return;
 
-    const nowIso = this.nowProvider().toISOString();
+    const nowDate = this.nowProvider();
+    const nowIso = nowDate.toISOString();
+
+    if (this.store) {
+      this.store.recordPrefetchSessionInjections(sid, memoryIds, nowIso, {
+        maxSessions: this.maxSessions,
+        maxIdsPerSession: this.maxIdsPerSession,
+        sessionTtlMs: this.sessionTtlMs,
+        nowMs: nowDate.getTime(),
+      });
+    }
+
     const existing = this.sessions.get(sid);
     const idList = existing ? [...existing.injectedIds] : [];
     const seen = new Set(idList);
@@ -183,13 +300,17 @@ export class SessionPrefetchTracker {
   clearSession(sessionId: string): void {
     const sid = sessionId.trim();
     if (!sid) return;
+    this.store?.clearPrefetchSession(sid);
     if (this.sessions.delete(sid)) {
       this.save();
     }
   }
 
-  /** Current number of tracked sessions in memory. */
+  /** Current number of tracked sessions in memory (or SQLite when backed by store). */
   getSessionCount(): number {
+    if (this.store) {
+      return Math.max(this.sessions.size, this.store.getPrefetchSessionCount());
+    }
     return this.sessions.size;
   }
 
@@ -247,10 +368,13 @@ export class SessionPrefetchTracker {
   }
 }
 
-/** Neutralize XML envelope breakout tags (e.g. `</memloom_prefetch>`, `<system>`) in untrusted memory text. */
+/**
+ * Neutralize XML envelope breakout tags (e.g. `</memloom_prefetch>`, `<system>`,
+ * `<system_message>`, `<system-message>`) in untrusted memory text.
+ */
 function neutralizeEnvelopeTags(value: string): string {
   return value.replace(
-    /(<)(\s*\/?\s*(?:memloom_prefetch|memloom-l1-catalog|system)\b[^>\n]*)(>?)/gi,
+    /(<)(\s*\/?\s*(?:memloom_prefetch|memloom-l1-catalog|system_message|system-message|system)\b[^>\n]*)(>?)/gi,
     (_match, _open: string, body: string, close: string) =>
       `&lt;${body}${close ? '&gt;' : ''}`
   );
@@ -258,7 +382,8 @@ function neutralizeEnvelopeTags(value: string): string {
 
 /**
  * Format selected prefetch items as a compact, prompt-cache-friendly turn attachment
- * block (designed to attach to the active user turn without mutating system prompt prefixes).
+ * block rendering `id`, `score`, `anchors`, and structured summary/fix hint so the
+ * agent can directly call `memory_get(id)`.
  */
 export function formatPrefetchContext(
   sessionId: string,
@@ -274,25 +399,44 @@ export function formatPrefetchContext(
   ];
 
   for (const item of items) {
+    const safeId = neutralizeEnvelopeTags(item.id).replace(/\s+/g, ' ').trim();
+    const scoreStr = Number.isFinite(item.score) ? item.score.toFixed(2) : '0.00';
     const dateTag = item.validFrom ? ` | ${item.validFrom.slice(0, 10)}` : '';
     const safeTitle = neutralizeEnvelopeTags(item.title).replace(/\s+/g, ' ').trim();
     const safePath = neutralizeEnvelopeTags(item.filePath).replace(/\s+/g, ' ').trim();
+
     if (item.degradationTier === 'pointer') {
+      const idPrefix =
+        safeId.length > 24 && safePath.includes(safeId)
+          ? ''
+          : `${safeId} | `;
       lines.push(
-        `- [${item.type} | ${item.scope}${dateTag}] ${safeTitle} (${safePath})`
+        `- [${idPrefix}${scoreStr} | ${item.type}] ${safeTitle} (${safePath})`
       );
       continue;
     }
+
+    const anchorsList = (item.anchors ?? [])
+      .slice(0, 4)
+      .map((a) => neutralizeEnvelopeTags(a).replace(/\s+/g, ' ').trim())
+      .filter((a) => a.length > 0);
+    const anchorsPart =
+      anchorsList.length > 0 ? ` | anchors: ${anchorsList.join(', ')}` : '';
     const detail = neutralizeEnvelopeTags(item.snippet || item.summary)
       .replace(/\s+/g, ' ')
       .trim();
+
     if (!detail) {
       lines.push(
-        `- [${item.type} | ${item.scope}${dateTag}] ${safeTitle} (${safePath})`
+        `- [id=${safeId} | score=${scoreStr} | ${item.type} | ${item.scope}${dateTag}] ${safeTitle} (${safePath})${anchorsPart}`
+      );
+    } else if (item.degradationTier === 'summary') {
+      lines.push(
+        `- [id=${safeId} | score=${scoreStr} | ${item.type}] ${safeTitle} (${safePath}): ${detail}`
       );
     } else {
       lines.push(
-        `- [${item.type} | ${item.scope}${dateTag}] ${safeTitle} (${safePath}): ${detail}`
+        `- [id=${safeId} | score=${scoreStr} | ${item.type} | ${item.scope}${dateTag}] ${safeTitle} (${safePath})${anchorsPart}: ${detail}`
       );
     }
   }
@@ -310,16 +454,26 @@ function escapeAttr(value: string): string {
 }
 
 export interface PrefetchMemoriesOptions extends ExecuteHybridSearchOptions {
-  /** Session dedup tracker instance (optional; if omitted uses an ephemeral tracker). */
+  /** Session dedup tracker instance (optional; SQLite `prefetch_sessions` is always primary). */
   tracker?: SessionPrefetchTracker;
   /** Optional memory IDs already injected elsewhere (e.g. MEMORY.md at SessionStart) to skip. */
   excludeIds?: string[];
   /** Hard per-turn token budget cap (defaults to 1500). */
   maxTokensCap?: number;
-  /** Default token budget when query.maxTokens is omitted (defaults to 800, <= maxTokensCap). */
+  /** Default token budget when query.maxTokens is omitted (defaults to 350, <= maxTokensCap). */
   defaultMaxTokens?: number;
   /** Default hard scope isolation (`global` + current `scope` only; defaults to true). */
   hardScopeIsolation?: boolean;
+}
+
+function computeMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[mid]!;
+  }
+  return (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
 /**
@@ -377,9 +531,9 @@ function passesDualThresholdGate(params: {
     requireSignalGate &&
     injectedCount > 0 &&
     topEligibleScore !== null &&
-    topEligibleScore >= 0.48 &&
+    topEligibleScore >= TRI_ZONE_GREY_THRESHOLD &&
     score < topEligibleScore * 0.72 &&
-    score < 0.62
+    score < TRI_ZONE_HIT_THRESHOLD
   ) {
     return false;
   }
@@ -388,16 +542,14 @@ function passesDualThresholdGate(params: {
 }
 
 /**
- * Async sidecar prefetch engine with hard scope isolation (`global + current project`),
- * per-session deduplication, dual-threshold abstention gating, strict per-turn token
- * budget cap (<= 1500 tokens default) with 3-tier graceful degradation
- * (`snippet -> summary -> pointer`), bi-temporal `asOf` support, and a strict MINJA
- * anti-poisoning security boundary.
- *
- * Security boundary (MINJA defense):
- * - NEVER injects `inbox`, `archived`, expired TTL, or `trustLevel === 'untrusted'` entries.
- * - NEVER injects `superseded` entries unless `asOf` places them within their historical validity window.
- * - By default ONLY injects `trustLevel === 'verified'` entries (`allowAutoTrust: true` opts in `'auto'`).
+ * Async sidecar prefetch engine with:
+ * - Pre-query conversational skip (`< 4` meaningful tokens and 0 technical anchors -> 0 tokens)
+ * - SQLite `prefetch_sessions` concurrent-safe deduplication (+ legacy tracker compatibility)
+ * - Tri-Zone Abstention:
+ *   - `Hit` (`top1 >= 0.62` or `exactAnchorHit`) -> up to `limit=3` (default), MMR-diversified, <= 350 tokens
+ *   - `Grey` (`0.48 <= top1 < 0.62` and `top1 - median >= 0.12`) -> compact 1-line L1 pointer only
+ *   - `Miss` (`top1 < 0.48`) -> abstain (0 items)
+ * - Hard scope isolation (`global + current project`) & strict MINJA anti-poisoning boundary.
  */
 export async function prefetchMemories(
   store: SqliteIndexStore,
@@ -411,38 +563,37 @@ export async function prefetchMemories(
     throw new Error('PrefetchQuery.sessionId is required');
   }
 
-  const tracker = options?.tracker ?? new SessionPrefetchTracker();
-  // Reload from disk to stay consistent across separate CLI/hook processes
-  tracker.load();
+  const tracker = options?.tracker;
+  // Reload optional legacy tracker from disk to stay consistent across separate CLI/hook processes
+  tracker?.load();
 
   const limit =
     typeof query.limit === 'number' && Number.isFinite(query.limit)
       ? Math.max(1, Math.floor(query.limit))
-      : 5;
+      : DEFAULT_PREFETCH_LIMIT;
   const rawCap =
     typeof options?.maxTokensCap === 'number' && Number.isFinite(options.maxTokensCap)
       ? options.maxTokensCap
       : DEFAULT_PREFETCH_MAX_TOKENS_CAP;
   const budgetCapTokens = Math.max(32, Math.floor(rawCap));
-  const rawDefault =
+  const configuredDefault =
     typeof options?.defaultMaxTokens === 'number' &&
     Number.isFinite(options.defaultMaxTokens)
-      ? options.defaultMaxTokens
-      : DEFAULT_PREFETCH_DEFAULT_MAX_TOKENS;
-  const defaultTokens = Math.min(budgetCapTokens, Math.max(32, Math.floor(rawDefault)));
+      ? Math.min(options.defaultMaxTokens, DEFAULT_PREFETCH_COMPACT_MAX_TOKENS)
+      : Math.min(DEFAULT_PREFETCH_DEFAULT_MAX_TOKENS, DEFAULT_PREFETCH_COMPACT_MAX_TOKENS);
+  const defaultTokens = Math.min(budgetCapTokens, Math.max(32, Math.floor(configuredDefault)));
   const requestedTokens =
     typeof query.maxTokens === 'number' && Number.isFinite(query.maxTokens)
       ? Math.max(32, Math.floor(query.maxTokens))
       : defaultTokens;
   const maxTokens = Math.min(requestedTokens, budgetCapTokens);
 
-  const minScore =
+  const explicitMinScore =
     typeof query.minScore === 'number' && Number.isFinite(query.minScore)
       ? query.minScore
-      : 0.38;
-  const requireSignalGate =
-    !(typeof query.minScore === 'number' && Number.isFinite(query.minScore)) ||
-    minScore >= 0.2;
+      : undefined;
+  const minScore = explicitMinScore ?? TRI_ZONE_GREY_THRESHOLD;
+  const requireSignalGate = explicitMinScore === undefined || explicitMinScore >= 0.2;
   const allowAutoTrust = query.allowAutoTrust === true;
   const strictScopeIsolation =
     query.strictScopeIsolation ?? options?.hardScopeIsolation ?? true;
@@ -464,10 +615,10 @@ export async function prefetchMemories(
   const parsedQuery = trimmedQuery ? buildFtsQueries(trimmedQuery) : null;
   const contentUnits = parsedQuery ? extractContentQueryUnits(parsedQuery) : [];
 
+  // Pre-query conversational skip: < 4 meaningful tokens AND 0 technical anchors/error codes/file paths -> abstain (0 tokens)
   if (
     !trimmedQuery ||
-    (requireSignalGate &&
-      (CHITCHAT_ONLY_RE.test(trimmedQuery) || contentUnits.length === 0))
+    (requireSignalGate && shouldSkipConversationalQuery(trimmedQuery, contentUnits))
   ) {
     return {
       sessionId,
@@ -506,29 +657,146 @@ export async function prefetchMemories(
   ]);
 
   const isLocalHashProvider = embeddingProvider.name === 'local';
+  const queryLower = trimmedQuery.toLowerCase();
   let skippedAlreadyInjected = 0;
   let skippedUntrusted = 0;
   let degradedCount = 0;
-  let topEligibleScore: number | null = null;
-  const injected: PrefetchItem[] = [];
 
+  // Partition candidates through scope + MINJA trust gate first so Tri-Zone evaluation
+  // operates strictly on trusted, in-scope hits while accurately counting blocked untrusted items.
+  const trustedHits: SearchResult[] = [];
   for (const hit of candidates) {
-    if (injected.length >= limit) {
-      break;
-    }
-
-    // Defense-in-depth hard scope isolation check
     if (allowedScopes && !matchesAllowedScopes(hit.entry.scope, allowedScopes)) {
       continue;
     }
 
-    // Dual-threshold abstention gate: block low-relevance, stopword-only, or weak trailing noise
+    const entry = hit.entry;
+    if (!passesMinjaSecurityGate(entry, { allowAutoTrust, asOfMs, nowMs })) {
+      // Count relevant untrusted/inbox/superseded items that were blocked by MINJA
+      if (
+        hit.score >= Math.min(minScore, 0.38) ||
+        hit.breakdown.bm25 >= 0.2
+      ) {
+        skippedUntrusted += 1;
+      }
+      continue;
+    }
+
+    trustedHits.push(hit);
+  }
+
+  if (trustedHits.length === 0) {
+    return {
+      sessionId,
+      injected: [],
+      skippedAlreadyInjected,
+      skippedUntrusted,
+      formattedContext: '',
+      estimatedTokens: 0,
+      latencyMs: roundLatency(performance.now() - startMs),
+      budgetCapTokens,
+      degradedCount: 0,
+    };
+  }
+
+  // Tri-Zone Abstention classification on top trusted candidate
+  const top1 = trustedHits[0]!;
+  const top1ExactAnchor =
+    top1.breakdown.bm25 >= 0.95 ||
+    (top1.entry.anchors ?? []).some((a) => matchesAnchorInQuery(queryLower, a));
+  const backgroundScores = trustedHits.slice(1).map((h) => h.score);
+  const backgroundMedian = computeMedian(backgroundScores);
+
+  const effectiveHitFloor =
+    explicitMinScore !== undefined
+      ? Math.max(explicitMinScore, TRI_ZONE_HIT_THRESHOLD)
+      : TRI_ZONE_HIT_THRESHOLD;
+  const effectiveGreyFloor =
+    explicitMinScore !== undefined
+      ? explicitMinScore
+      : TRI_ZONE_GREY_THRESHOLD;
+
+  const passesTopSignal = passesDualThresholdGate({
+    score: top1.score,
+    bm25: top1.breakdown.bm25,
+    vector: top1.breakdown.vector,
+    minScore: explicitMinScore ?? 0,
+    requireSignalGate,
+    isLocalHashProvider,
+    topEligibleScore: null,
+    injectedCount: 0,
+  });
+
+  let zone: 'hit' | 'grey' | 'miss' = 'miss';
+  if (passesTopSignal) {
+    const passesExplicitFloor =
+      explicitMinScore === undefined || top1.score >= explicitMinScore;
+    if (passesExplicitFloor && (top1.score >= effectiveHitFloor || top1ExactAnchor)) {
+      zone = 'hit';
+    } else if (
+      passesExplicitFloor &&
+      top1.score >= effectiveGreyFloor &&
+      top1.score - backgroundMedian >= TRI_ZONE_GREY_GAP
+    ) {
+      zone = 'grey';
+    } else if (!requireSignalGate && passesExplicitFloor) {
+      // Caller explicitly disabled signal gate with a very low custom minScore (< 0.2)
+      zone = 'hit';
+    }
+  }
+
+  if (zone === 'miss') {
+    return {
+      sessionId,
+      injected: [],
+      skippedAlreadyInjected,
+      skippedUntrusted,
+      formattedContext: '',
+      estimatedTokens: 0,
+      latencyMs: roundLatency(performance.now() - startMs),
+      budgetCapTokens,
+      degradedCount: 0,
+    };
+  }
+
+  // MMR-diversify Hit-zone candidates so near-duplicates cannot fill all 3 slots
+  const compactMatrix =
+    embeddingProvider.dimensions > 0
+      ? store.getCompactVectorMatrix(undefined, embeddingProvider.dimensions)
+      : null;
+  const effectiveLimit = zone === 'grey' ? 1 : limit;
+  const diversifiedHits =
+    zone === 'hit' && trustedHits.length > 1
+      ? applyMmrDiversification(
+          trustedHits,
+          Math.max(effectiveLimit * 3, trustedHits.length),
+          options?.config?.mmrLambda ?? 0.72,
+          compactMatrix
+        )
+      : trustedHits;
+
+  let topEligibleScore: number | null = null;
+  const injected: PrefetchItem[] = [];
+
+  for (const hit of diversifiedHits) {
+    if (injected.length >= effectiveLimit) {
+      break;
+    }
+
+    const hitExactAnchor =
+      hit.breakdown.bm25 >= 0.95 ||
+      (hit.entry.anchors ?? []).some((a) => matchesAnchorInQuery(queryLower, a));
+    const itemFloor =
+      hitExactAnchor && explicitMinScore === undefined
+        ? Math.min(minScore, 0.48)
+        : minScore;
+
     if (
       !passesDualThresholdGate({
         score: hit.score,
         bm25: hit.breakdown.bm25,
         vector: hit.breakdown.vector,
-        minScore,
+        minScore: itemFloor,
         requireSignalGate,
         isLocalHashProvider,
         topEligibleScore,
@@ -539,23 +807,26 @@ export async function prefetchMemories(
     }
 
     const entry = hit.entry;
-    if (!passesMinjaSecurityGate(entry, { allowAutoTrust, asOfMs, nowMs })) {
-      skippedUntrusted += 1;
-      continue;
-    }
-
     if (topEligibleScore === null) {
       topEligibleScore = hit.score;
     }
 
-    if (excludeSet.has(entry.id) || tracker.hasInjected(sessionId, entry.id)) {
+    const alreadyInjected =
+      excludeSet.has(entry.id) ||
+      store.hasPrefetchSessionInjected(sessionId, entry.id) ||
+      (tracker?.hasInjected(sessionId, entry.id) ?? false);
+    if (alreadyInjected) {
       skippedAlreadyInjected += 1;
       continue;
     }
 
-    const fullSnippet = hit.breakdown.matchedSnippet;
+    const fullSnippet = buildCompactSummaryText(
+      hit.breakdown.matchedSnippet,
+      maxTokens <= 200 ? 110 : 165
+    );
     const compactSummaryText = buildCompactSummaryText(
-      entry.summary?.trim() || fullSnippet || entry.title
+      entry.summary?.trim() || fullSnippet || entry.title,
+      maxTokens <= 200 ? 72 : 100
     );
 
     const baseItem: PrefetchItem = {
@@ -568,19 +839,32 @@ export async function prefetchMemories(
       score: hit.score,
       filePath: entry.filePath,
       validFrom: entry.validFrom ?? entry.createdAt,
-      degradationTier: 'snippet',
+      degradationTier: zone === 'grey' ? 'pointer' : 'snippet',
     };
     if (entry.anchors && entry.anchors.length > 0) {
       baseItem.anchors = [...entry.anchors];
     }
 
-    // Tier 1: full matched snippet
+    // Grey zone: compact 1-line L1 pointer only
+    if (zone === 'grey') {
+      const pointerCandidate: PrefetchItem = {
+        ...baseItem,
+        snippet: '',
+        degradationTier: 'pointer',
+      };
+      if (fitsWithinBudget(sessionId, injected, pointerCandidate, maxTokens)) {
+        injected.push(pointerCandidate);
+      }
+      break;
+    }
+
+    // Hit zone — Tier 1: full matched snippet with id, score, anchors, summary/snippet
     if (fitsWithinBudget(sessionId, injected, baseItem, maxTokens)) {
       injected.push(baseItem);
       continue;
     }
 
-    // Tier 2: compact summary (or binary-search trimmed summary)
+    // Hit zone — Tier 2: compact summary (or binary-search trimmed summary)
     const summaryCandidate: PrefetchItem = {
       ...baseItem,
       snippet: compactSummaryText,
@@ -607,7 +891,7 @@ export async function prefetchMemories(
       continue;
     }
 
-    // Tier 3: ultra-compact pointer (title + filePath only)
+    // Hit zone — Tier 3: ultra-compact L1 pointer (id + score + title + filePath)
     const pointerCandidate: PrefetchItem = {
       ...baseItem,
       snippet: '',
@@ -625,8 +909,12 @@ export async function prefetchMemories(
 
   if (injected.length > 0) {
     const ids = injected.map((i) => i.id);
-    tracker.recordInjected(sessionId, ids);
-    store.recordPrefetch(ids, nowDate.toISOString());
+    const nowIso = nowDate.toISOString();
+    store.recordPrefetchSessionInjections(sessionId, ids, nowIso, {
+      nowMs: nowDate.getTime(),
+    });
+    tracker?.recordInjected(sessionId, ids);
+    store.recordPrefetch(ids, nowIso);
   }
 
   const formattedContext = formatPrefetchContext(sessionId, injected);

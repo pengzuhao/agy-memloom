@@ -13,6 +13,7 @@ import {
   isEntryValidAsOf,
   matchesAllowedScopes,
   parseAsOfTimestamp,
+  readContextualFields,
   type CompactVectorMatrix,
   type MemoryMetaRow,
   type SqliteIndexStore,
@@ -23,8 +24,10 @@ import {
   buildFtsTrigramQuery,
   buildMatchedSnippet,
   computeQueryMatchInfo,
+  extractIpv4Prefix,
   extractLexicalTokens,
   quoteFtsTerm,
+  stripK8sPodHashSuffix,
   type ParsedFtsQueries,
 } from './tokenizer.js';
 
@@ -330,10 +333,19 @@ function buildCleanedFtsExpressions(parsed: ParsedFtsQueries): {
       const escaped = unit.replaceAll('"', '""');
       pushRelaxed(`"${escaped}"*`);
     }
-    const subParts = unit.split(/[./:_-]+/).filter((p) => p.length >= 2);
-    if (subParts.length > 1) {
+    const ipPrefix = extractIpv4Prefix(unit);
+    if (ipPrefix) {
+      pushRelaxed(quoteFtsTerm(ipPrefix));
+    }
+    const podStem = stripK8sPodHashSuffix(unit);
+    if (podStem) {
+      pushRelaxed(quoteFtsTerm(podStem));
+    }
+    const subParts = unit.split(/[./:\\_-]+/).filter((p) => p.length >= 2);
+    if (subParts.length > 1 || (subParts.length === 1 && subParts[0] !== unit)) {
       for (const part of subParts) {
         if (ENGLISH_QUERY_STOPWORDS.has(part.toLowerCase())) continue;
+        if (ipPrefix && /^\d{1,3}$/.test(part)) continue;
         pushRelaxed(quoteFtsTerm(part));
         if (PURE_PREFIX_TOKEN_RE.test(part.toLowerCase())) {
           const escaped = part.replaceAll('"', '""');
@@ -363,16 +375,45 @@ interface ContentMatchStats {
   matchedTerms: string[];
 }
 
+const WILDCARD_IPV4_RE =
+  /^(\d{1,3})\.(\d{1,3})\.(\d{1,3}|x)\.(\d{1,3}|x)$/i;
+
+function matchesIpv4WildcardInText(haystackLower: string, unitLower: string): boolean {
+  const ipPrefix = extractIpv4Prefix(unitLower);
+  if (!ipPrefix) return false;
+  if (
+    haystackLower.includes(`${ipPrefix}.x.x`) ||
+    haystackLower.includes(`${ipPrefix}.*`) ||
+    haystackLower.includes(`${ipPrefix}.0.0/`)
+  ) {
+    return true;
+  }
+  const octets = unitLower.split('.');
+  if (octets.length === 4 && haystackLower.includes(`${octets[0]}.${octets[1]}.${octets[2]}.x`)) {
+    return true;
+  }
+  return false;
+}
+
 function matchesUnitInText(haystackLower: string, unit: string): boolean {
   const lower = unit.toLowerCase();
   if (!lower) return false;
-  // Short ASCII tokens (<= 3 chars, e.g. "en", "go", "db", "ssh") require word boundaries
-  // so "en" doesn't falsely match "when"/"open".
+  // Short ASCII/numeric tokens (<= 3 chars, e.g. "en", "go", "db", "ssh", "499", "502")
+  // require word boundaries so "en" doesn't match "when" and "499" never matches "4990ms".
   if (PURE_ASCII_WORD_RE.test(lower) && lower.length <= 3) {
     const re = new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(lower)}(?:$|[^a-z0-9_])`);
     return re.test(haystackLower);
   }
   if (haystackLower.includes(lower)) {
+    return true;
+  }
+  // Compound IPv4 wildcard match (`198.18.0.12` matches `198.18.x.x` / `198.18.0.0/15`)
+  if (matchesIpv4WildcardInText(haystackLower, lower)) {
+    return true;
+  }
+  // Compound K8s pod hash prefix match (`wismodel-proxy-prod-7c64b499d9-92zzd` matches `wismodel-proxy-prod`)
+  const podStem = stripK8sPodHashSuffix(lower);
+  if (podStem && haystackLower.includes(podStem)) {
     return true;
   }
   if (PURE_PREFIX_TOKEN_RE.test(lower)) {
@@ -381,10 +422,27 @@ function matchesUnitInText(haystackLower: string, unit: string): boolean {
     );
     return prefixRe.test(haystackLower);
   }
+  // General compound token sub-part match (skip backslash commands like `\restrict` so exact prefix matters)
+  if (!lower.startsWith('\\') && /[./:_-]/.test(lower)) {
+    const significantParts = lower
+      .split(/[./:_-]+/)
+      .filter((p) => p.length >= 3 && !/^\d+$/.test(p) && !ENGLISH_QUERY_STOPWORDS.has(p));
+    if (
+      significantParts.length >= 2 &&
+      significantParts.every((p) => haystackLower.includes(p))
+    ) {
+      return true;
+    }
+  }
   return false;
 }
 
-function matchesPhraseInQuery(queryLower: string, phrase: string): boolean {
+/**
+ * Check whether an anchor or keyword phrase matches the query (with word-boundary
+ * protection for short/numeric tokens, wildcard IPv4 expansion `198.18.x.x` -> `198.18.0.12`,
+ * and trailing-period tolerance for bracketed log prefixes like `[eci.imagecache]Missed image cache.`).
+ */
+export function matchesAnchorInQuery(queryLower: string, phrase: string): boolean {
   const lower = phrase.trim().toLowerCase();
   if (!lower) return false;
   const hasCjk = CJK_CHAR_SINGLE_RE.test(lower);
@@ -394,11 +452,37 @@ function matchesPhraseInQuery(queryLower: string, phrase: string): boolean {
   if (lower.length < 3 || ENGLISH_QUERY_STOPWORDS.has(lower)) {
     return false;
   }
-  if (PURE_ASCII_WORD_RE.test(lower)) {
+  // Wildcard IPv4 anchor (`198.18.x.x`, `198.18.0.x`) matching concrete IPv4 in query (`198.18.0.12`)
+  if (lower.includes('x')) {
+    const ipMatch = WILDCARD_IPV4_RE.exec(lower);
+    if (ipMatch) {
+      const pattern = ipMatch
+        .slice(1, 5)
+        .map((oct) => (oct === 'x' ? '\\d{1,3}' : escapeRegExp(oct)))
+        .join('\\.');
+      const ipRe = new RegExp(`(?:^|[^0-9.])${pattern}(?:$|[^0-9.])`);
+      if (ipRe.test(queryLower)) {
+        return true;
+      }
+    }
+  }
+  // Pure ASCII word OR space-separated token ending in short digits (e.g. `HTTP 499` vs `HTTP 4990`)
+  if (PURE_ASCII_WORD_RE.test(lower) || /^[a-z0-9_ ]+\d{1,3}$/.test(lower)) {
     const re = new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(lower)}(?:$|[^a-z0-9_])`);
     return re.test(queryLower);
   }
-  return queryLower.includes(lower);
+  if (queryLower.includes(lower)) {
+    return true;
+  }
+  // Tolerate optional trailing period on bracketed log anchors (e.g. `[eci.imagecache]Missed image cache.`)
+  if (lower.endsWith('.') && lower.length > 4 && queryLower.includes(lower.slice(0, -1))) {
+    return true;
+  }
+  return false;
+}
+
+function matchesPhraseInQuery(queryLower: string, phrase: string): boolean {
+  return matchesAnchorInQuery(queryLower, phrase);
 }
 
 function computeContentMatchStats(
@@ -409,10 +493,13 @@ function computeContentMatchStats(
 ): ContentMatchStats {
   const queryLower = rawQuery.toLowerCase();
   const titleLower = (entry.title || '').toLowerCase();
+  const { env, symptom } = readContextualFields(entry as MemoryEntry);
   const haystackLower = [
     entry.title,
     (entry.keywords ?? []).join(' '),
     entry.summary ?? '',
+    symptom ?? '',
+    env ?? '',
     (entry.tags ?? []).join(' '),
     (entry.anchors ?? []).join(' '),
     entry.content,
@@ -743,12 +830,43 @@ export async function executeHybridSearch(
     eligibleMetaById.set(meta.id, meta);
   }
 
-  // 1. Lexical BM25 retrieval via FTS5 (stopword-cleaned so function words don't flood top-K)
+  // 1. Dual FTS5 lexical BM25 retrieval (`memories_fts_anchors` + `memories_fts`, stopword-cleaned)
   const ftsQueries = buildFtsQueries(rawQuery);
   const cleanedFts = buildCleanedFtsExpressions(ftsQueries);
   const tierById = new Map<string, Bm25Tier>();
+  const anchorFtsHitIds = new Set<string>();
   const bm25OrderedIds: string[] = [];
 
+  const pushFtsHit = (id: string, tier: Bm25Tier, fromAnchorsTable = false): void => {
+    if (!eligibleMetaById.has(id)) return;
+    if (fromAnchorsTable) {
+      anchorFtsHitIds.add(id);
+    }
+    if (!tierById.has(id)) {
+      tierById.set(id, tier);
+      bm25OrderedIds.push(id);
+    }
+  };
+
+  // Tier 1a: Dedicated `memories_fts_anchors` strict query (immune to 200-line body |D| dilution)
+  if (cleanedFts.strict && store.hasAnchorsFtsIndex) {
+    try {
+      const anchorStrictRows = store.queryFtsAnchors(cleanedFts.strict, {
+        limit: candidateLimit,
+        statuses,
+        types: query.types,
+        strictScope,
+        allowedScopes,
+      });
+      for (const row of anchorStrictRows) {
+        pushFtsHit(row.id, 'strict', true);
+      }
+    } catch {
+      // Defensive guard: fall through cleanly.
+    }
+  }
+
+  // Tier 1b: Main `memories_fts` strict query
   if (cleanedFts.strict) {
     try {
       const strictRows = store.queryFts(cleanedFts.strict, {
@@ -759,16 +877,37 @@ export async function executeHybridSearch(
         allowedScopes,
       });
       for (const row of strictRows) {
-        if (eligibleMetaById.has(row.id) && !tierById.has(row.id)) {
-          tierById.set(row.id, 'strict');
-          bm25OrderedIds.push(row.id);
-        }
+        pushFtsHit(row.id, 'strict', false);
       }
     } catch {
       // Defensive guard: fall through to relaxed/vector retrieval on unexpected FTS syntax edge cases.
     }
   }
 
+  // Tier 2a-anchors: Dedicated `memories_fts_anchors` relaxed query
+  if (
+    cleanedFts.relaxed &&
+    cleanedFts.relaxed !== cleanedFts.strict &&
+    store.hasAnchorsFtsIndex &&
+    bm25OrderedIds.length < candidateLimit
+  ) {
+    try {
+      const anchorRelaxedRows = store.queryFtsAnchors(cleanedFts.relaxed, {
+        limit: candidateLimit,
+        statuses,
+        types: query.types,
+        strictScope,
+        allowedScopes,
+      });
+      for (const row of anchorRelaxedRows) {
+        pushFtsHit(row.id, 'relaxed', true);
+      }
+    } catch {
+      // Defensive guard: fall through cleanly.
+    }
+  }
+
+  // Tier 2a-main: Main `memories_fts` relaxed query
   if (
     cleanedFts.relaxed &&
     cleanedFts.relaxed !== cleanedFts.strict &&
@@ -783,18 +922,53 @@ export async function executeHybridSearch(
         allowedScopes,
       });
       for (const row of relaxedRows) {
-        if (eligibleMetaById.has(row.id) && !tierById.has(row.id)) {
-          tierById.set(row.id, 'relaxed');
-          bm25OrderedIds.push(row.id);
-        }
+        pushFtsHit(row.id, 'relaxed', false);
       }
     } catch {
       // Defensive guard: fall through cleanly.
     }
   }
 
-  // Tier 2b: FTS5 trigram substring recall for >=3-char CJK/English substrings
-  if (store.hasTrigramIndex && bm25OrderedIds.length < candidateLimit) {
+  // Ensure any eligible entry with an exact verbatim anchor (including wildcard IPv4) or explicit keyword match enters lexical pool BEFORE trigram/fuzzy probe
+  const queryLower = rawQuery.toLowerCase();
+  const exactAnchorMetaIds: string[] = [];
+  for (const meta of eligibleMetas) {
+    const hasExactAnchor = (meta.anchors ?? []).some((a) =>
+      matchesPhraseInQuery(queryLower, a)
+    );
+    if (hasExactAnchor) {
+      exactAnchorMetaIds.push(meta.id);
+      if (!tierById.has(meta.id)) {
+        tierById.set(meta.id, 'relaxed');
+        bm25OrderedIds.unshift(meta.id);
+      }
+      continue;
+    }
+    if (tierById.has(meta.id)) continue;
+    const hasExactKeyword = (meta.keywords ?? []).some((k) =>
+      matchesPhraseInQuery(queryLower, k)
+    );
+    if (hasExactKeyword) {
+      tierById.set(meta.id, 'relaxed');
+      bm25OrderedIds.push(meta.id);
+    }
+  }
+
+  // QMD Strong-Signal BM25 Short-Circuit pre-check:
+  // If we already have an exactAnchorHit OR a clear dominant strict lexical hit,
+  // skip fuzzy trigram / CJK unigram dilution completely!
+  const hasDirectExactAnchor = exactAnchorMetaIds.length > 0;
+  const directStrictIds = bm25OrderedIds.filter((id) => tierById.get(id) === 'strict');
+  const skipFuzzyTrigramDilution =
+    hasDirectExactAnchor ||
+    (directStrictIds.length === 1 && anchorFtsHitIds.has(directStrictIds[0]!));
+
+  // Tier 2b: FTS5 trigram substring recall for >=3-char CJK/English substrings (skipped on QMD strong-signal short-circuit)
+  if (
+    !skipFuzzyTrigramDilution &&
+    store.hasTrigramIndex &&
+    bm25OrderedIds.length < candidateLimit
+  ) {
     const trigramQuery = buildFtsTrigramQuery(rawQuery);
     if (trigramQuery) {
       try {
@@ -817,7 +991,7 @@ export async function executeHybridSearch(
     }
   }
 
-  // Tier 3: Last-resort CJK unigram fallback ONLY if strict, bigram-relaxed, and trigram returned 0 hits
+  // Tier 3: Last-resort CJK unigram fallback ONLY if strict, relaxed, and trigram returned 0 hits
   if (bm25OrderedIds.length === 0 && ftsQueries.cjkUnigramFallback) {
     try {
       const fallbackRows = store.queryFts(ftsQueries.cjkUnigramFallback, {
@@ -835,22 +1009,6 @@ export async function executeHybridSearch(
       }
     } catch {
       // Defensive guard: fall through cleanly.
-    }
-  }
-
-  // Also ensure any eligible entry with an exact verbatim anchor or explicit keyword match enters lexical pool
-  const queryLower = rawQuery.toLowerCase();
-  for (const meta of eligibleMetas) {
-    if (tierById.has(meta.id)) continue;
-    const hasExactAnchor = (meta.anchors ?? []).some((a) =>
-      matchesPhraseInQuery(queryLower, a)
-    );
-    const hasExactKeyword = (meta.keywords ?? []).some((k) =>
-      matchesPhraseInQuery(queryLower, k)
-    );
-    if (hasExactAnchor || hasExactKeyword) {
-      tierById.set(meta.id, 'relaxed');
-      bm25OrderedIds.push(meta.id);
     }
   }
 
@@ -994,7 +1152,9 @@ export async function executeHybridSearch(
     let signal = 0;
 
     if (bm25Info.tier === 'strict') {
-      signal = normalizedRrf;
+      signal = contentStats.exactAnchorHit
+        ? Math.max(0.95, normalizedRrf)
+        : normalizedRrf;
     } else if (bm25Info.tier === 'relaxed') {
       const coverage =
         contentStats.totalContentUnits > 0
@@ -1005,8 +1165,13 @@ export async function executeHybridSearch(
       const distinctMatched = contentStats.matchedContentUnits;
 
       if (contentStats.exactAnchorHit) {
-        // Verbatim technical anchor hit (error code, file path, host, CLI flag)
-        signal = Math.min(0.82, normalizedRrf * Math.max(0.78, 0.7 + 0.15 * coverage));
+        // Verbatim technical anchor hit (error code, file path, host, CLI flag, IP wildcard):
+        // raised BM25 floor 0.82 -> 0.95 (immune to 200-line body dilution via memories_fts_anchors)
+        const anchorFloor = anchorFtsHitIds.has(id) ? 0.97 : 0.95;
+        signal = Math.min(
+          1.0,
+          Math.max(anchorFloor, normalizedRrf * Math.max(0.95, 0.9 + 0.1 * coverage))
+        );
       } else if (hasAnyStrictBm25) {
         signal = Math.min(0.6, normalizedRrf * coverage * 0.65);
       } else if (distinctMatched >= 2 && coverage >= 0.4) {
@@ -1031,10 +1196,11 @@ export async function executeHybridSearch(
         signal = Math.min(0.62, normalizedRrf * (0.36 + 0.4 * coverage));
       } else if (
         distinctMatched >= 2 &&
-        coverage >= 0.3 &&
+        coverage >= (contentStats.totalContentUnits >= 6 ? 0.45 : 0.3) &&
         contentStats.titleMatchCount >= 1
       ) {
-        // Multi-term hit anchored in title with solid coverage (strong cross-lingual recall signal)
+        // Multi-term hit anchored in title with solid coverage (strong cross-lingual recall signal;
+        // requires >= 45% coverage on long >=6-unit queries so generic CJK hub docs stay < 0.15)
         signal = Math.min(0.62, normalizedRrf * (0.36 + 0.4 * coverage));
       } else if (distinctMatched === 1 && contentStats.totalContentUnits === 1) {
         // Single-term query matching its sole content unit
@@ -1054,12 +1220,25 @@ export async function executeHybridSearch(
   };
 
   const directSeeds: Array<{ id: string; strength: number }> = [];
+  const lexicalForShortCircuit: Array<{
+    id: string;
+    bm25: number;
+    exactAnchorHit: boolean;
+  }> = [];
   for (const id of initialCandidateIds) {
     const entry = hydratedEntries.get(id);
     if (!entry) continue;
 
     const bm25Sig = computeBm25SignalForId(id, entry);
     bm25SignalById.set(id, bm25Sig);
+    const stats = contentStatsById.get(id);
+    if (bm25Sig > 0) {
+      lexicalForShortCircuit.push({
+        id,
+        bm25: bm25Sig,
+        exactAnchorHit: stats?.exactAnchorHit === true,
+      });
+    }
 
     const vecRank = vectorRanks.get(id);
     const vecCos = vectorScoresRaw.get(id) ?? 0;
@@ -1082,6 +1261,34 @@ export async function executeHybridSearch(
       cfg.bm25Weight * bm25Sig + cfg.vectorWeight * vecSig;
     if (bm25Sig >= 0.32 || (!isLocalHashProvider && vecSig >= 0.38)) {
       directSeeds.push({ id, strength: seedStrength });
+    }
+  }
+
+  // QMD Strong-Signal BM25 Short-Circuit pin detection:
+  // Pin top lexical hit(s) when `exactAnchorHit` OR `top1 >= 0.85 && (top1 - top2) >= 0.15`
+  // so generic preferences, fuzzy noise, or vector drift never displace exact lexical winners.
+  lexicalForShortCircuit.sort((a, b) => {
+    if (a.exactAnchorHit !== b.exactAnchorHit) {
+      return a.exactAnchorHit ? -1 : 1;
+    }
+    if (b.bm25 !== a.bm25) return b.bm25 - a.bm25;
+    return a.id.localeCompare(b.id);
+  });
+  const pinnedStrongSignalIds = new Set<string>();
+  if (lexicalForShortCircuit.length > 0) {
+    const top1 = lexicalForShortCircuit[0]!;
+    const top2 = lexicalForShortCircuit[1];
+    const hasDominantGap =
+      top1.bm25 >= 0.85 && top1.bm25 - (top2?.bm25 ?? 0) >= 0.15;
+    if (top1.exactAnchorHit || hasDominantGap) {
+      pinnedStrongSignalIds.add(top1.id);
+      if (top1.exactAnchorHit) {
+        for (const item of lexicalForShortCircuit) {
+          if (item.exactAnchorHit) {
+            pinnedStrongSignalIds.add(item.id);
+          }
+        }
+      }
     }
   }
 
@@ -1209,8 +1416,7 @@ export async function executeHybridSearch(
     const scopeBoost = computeScopeBoost(entry, query.scope);
     const confidenceFactor = computeConfidenceFactor(entry.confidence);
 
-    // Position-aware RRF protection: strictly monotonic bonus for Top 1-3 direct lexical/anchor hits
-    // so 1-hop graph neighbors or vector drift cannot displace Rank 1-3 exact matches without saturating Rank 1 vs Rank 2.
+    // RRF (k=60) Top-Rank lexical bonus (+0.05 for #1, +0.02 for #2–3)
     const bm25Info = bm25Ranks.get(id);
     let positionProtection = 0;
     if (
@@ -1218,10 +1424,10 @@ export async function executeHybridSearch(
       bm25Info.rank <= 3 &&
       (bm25Info.tier === 'strict' ||
         contentStats.exactAnchorHit ||
+        anchorFtsHitIds.has(id) ||
         (contentStats.matchedContentUnits >= 2 && contentStats.contentCoverage >= 0.5))
     ) {
-      positionProtection =
-        bm25Info.rank === 1 ? 0.055 : bm25Info.rank === 2 ? 0.025 : 0.01;
+      positionProtection = bm25Info.rank === 1 ? 0.05 : 0.02;
     }
 
     // 1-hop graph expansion boosts linked neighbors into Top-5 without displacing Top-1 exact hits.
@@ -1242,15 +1448,20 @@ export async function executeHybridSearch(
       : 1 - decaySpan + decaySpan * timeDecay;
     const hitBoostFactor = 1 + hitBoostWeight * hitBoost;
 
+    // OpenClaw pattern: apply `minScore` BEFORE temporal decay so older relevant memories
+    // pass the relevance threshold and are only ranked lower by decay.
+    const preDecayScore = roundScore(
+      Math.max(0, relevance * hitBoostFactor * confidenceFactor)
+    );
+    if (minScore !== undefined && preDecayScore < minScore) {
+      continue;
+    }
+
     const rawScore = relevance * timeDecayFactor * hitBoostFactor;
     const scaledScore = rawScore * confidenceFactor;
     const finalScore = Number.isFinite(scaledScore)
       ? roundScore(Math.max(0, scaledScore))
       : 0;
-
-    if (minScore !== undefined && finalScore < minScore) {
-      continue;
-    }
 
     results.push({
       entry,
@@ -1274,6 +1485,12 @@ export async function executeHybridSearch(
   }
 
   results.sort((a, b) => {
+    // QMD Strong-Signal BM25 Short-Circuit: pinned exact-anchor / dominant lexical winners
+    // always outrank non-pinned fuzzy/vector/preference candidates.
+    const aPinned = pinnedStrongSignalIds.has(a.entry.id);
+    const bPinned = pinnedStrongSignalIds.has(b.entry.id);
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+
     if (b.score !== a.score) return b.score - a.score;
     if (b.breakdown.bm25 !== a.breakdown.bm25) {
       return b.breakdown.bm25 - a.breakdown.bm25;

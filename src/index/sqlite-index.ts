@@ -27,11 +27,15 @@ import {
 } from './sqlite-driver.js';
 import {
   SCHEMA_VERSION,
+  buildContextualHeader,
+  buildContextualIndexText,
   deleteMemoryGraphRows,
   initializeAndMigrateSchema,
+  readContextualFields,
   syncMemoryGraphRows,
   type EntityKind,
   type EntityRecord,
+  type MemoryContextualContractFields,
   type MemoryEdgeRecord,
   type MemoryEdgeRelation,
   type MemoryMetaRow,
@@ -42,8 +46,12 @@ import { tokenizeForFts } from './tokenizer.js';
 
 export {
   SCHEMA_VERSION,
+  buildContextualHeader,
+  buildContextualIndexText,
+  readContextualFields,
   type EntityKind,
   type EntityRecord,
+  type MemoryContextualContractFields,
   type MemoryEdgeRecord,
   type MemoryEdgeRelation,
   type MemoryMetaRow,
@@ -494,6 +502,8 @@ const MEMORY_META_SELECT_COLS = `
   m.tags_json,
   m.keywords_json,
   m.anchors_json,
+  m.env,
+  m.symptom,
   m.pinned,
   m.expires_at,
   m.needs_review,
@@ -547,6 +557,7 @@ export class SqliteIndexStore {
   private lastOpenedSize: number | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private ftsAvailable = false;
+  private anchorsFtsAvailable = false;
   private trigramAvailable = false;
   private recoveredFromCorruption = false;
 
@@ -583,6 +594,10 @@ export class SqliteIndexStore {
 
   get hasFtsIndex(): boolean {
     return this.ftsAvailable;
+  }
+
+  get hasAnchorsFtsIndex(): boolean {
+    return this.anchorsFtsAvailable;
   }
 
   get hasTrigramIndex(): boolean {
@@ -852,7 +867,7 @@ export class SqliteIndexStore {
     if (this.isOpen && this.dbPath !== ':memory:' && !this.db!.inTransaction) {
       const snap = statDbFile(this.dbPath);
       const needsReopen =
-        this.db!.driver === 'node'
+        this.db!.driver === 'node' || this.db!.driver === 'better-sqlite3'
           ? snap === null || snap.ino !== this.lastOpenedIno
           : snap === null ||
             snap.mtimeMs !== this.lastOpenedMtimeMs ||
@@ -873,6 +888,7 @@ export class SqliteIndexStore {
   private initSchema(db: SqliteDatabaseAdapter): void {
     const res = initializeAndMigrateSchema(db);
     this.ftsAvailable = res.ftsAvailable;
+    this.anchorsFtsAvailable = res.anchorsFtsAvailable;
     this.trigramAvailable = res.trigramAvailable;
   }
 
@@ -947,6 +963,9 @@ export class SqliteIndexStore {
       if (this.ftsAvailable) {
         db.exec('DELETE FROM memories_fts;');
       }
+      if (this.anchorsFtsAvailable) {
+        db.exec('DELETE FROM memories_fts_anchors;');
+      }
       if (this.trigramAvailable) {
         db.exec('DELETE FROM memories_fts_trigram;');
       }
@@ -1010,6 +1029,9 @@ export class SqliteIndexStore {
         if (this.ftsAvailable) {
           db.exec('DELETE FROM memories_fts;');
         }
+        if (this.anchorsFtsAvailable) {
+          db.exec('DELETE FROM memories_fts_anchors;');
+        }
         if (this.trigramAvailable) {
           db.exec('DELETE FROM memories_fts_trigram;');
         }
@@ -1018,6 +1040,9 @@ export class SqliteIndexStore {
           db.run('DELETE FROM memories WHERE id = ?', [id]);
           if (this.ftsAvailable) {
             db.run('DELETE FROM memories_fts WHERE id = ?', [id]);
+          }
+          if (this.anchorsFtsAvailable) {
+            db.run('DELETE FROM memories_fts_anchors WHERE id = ?', [id]);
           }
           if (this.trigramAvailable) {
             db.run('DELETE FROM memories_fts_trigram WHERE id = ?', [id]);
@@ -1165,6 +1190,9 @@ export class SqliteIndexStore {
       const res = db.run('DELETE FROM memories WHERE id = ?', [id]);
       if (this.ftsAvailable) {
         db.run('DELETE FROM memories_fts WHERE id = ?', [id]);
+      }
+      if (this.anchorsFtsAvailable) {
+        db.run('DELETE FROM memories_fts_anchors WHERE id = ?', [id]);
       }
       if (this.trigramAvailable) {
         db.run('DELETE FROM memories_fts_trigram WHERE id = ?', [id]);
@@ -1708,6 +1736,72 @@ export class SqliteIndexStore {
   }
 
   /**
+   * Execute an FTS5 BM25 query against the dedicated `memories_fts_anchors` virtual table
+   * (`title`, `anchors`, `tags`, `env`, `scope`) so 200-line bodies never dilute exact anchor BM25 `|D|`.
+   * Column weights: anchors (8.0) > title (4.0) > tags (2.5) > env (2.0) > scope (1.0).
+   */
+  queryFtsAnchors(
+    matchExpression: string,
+    options?: {
+      limit?: number;
+      statuses?: MemoryStatus[];
+      types?: MemoryType[];
+      strictScope?: string;
+      allowedScopes?: string[];
+    }
+  ): FtsMatchRow[] {
+    if (!this.anchorsFtsAvailable || !matchExpression.trim()) {
+      return [];
+    }
+    const db = this.ensureDb();
+    const limit = Math.max(1, options?.limit ?? 50);
+
+    const where: string[] = ['memories_fts_anchors MATCH ?'];
+    const params: SqliteParam[] = [matchExpression];
+
+    if (options?.statuses && options.statuses.length > 0) {
+      where.push(
+        `m.status IN (${options.statuses.map(() => '?').join(', ')})`
+      );
+      params.push(...options.statuses);
+    }
+    if (options?.types && options.types.length > 0) {
+      where.push(`m.type IN (${options.types.map(() => '?').join(', ')})`);
+      params.push(...options.types);
+    }
+    if (options?.strictScope) {
+      where.push('m.scope = ?');
+      params.push(options.strictScope);
+    }
+    if (options?.allowedScopes && options.allowedScopes.length > 0) {
+      const scopeSql = buildAllowedScopesSql('m.scope', options.allowedScopes);
+      if (scopeSql) {
+        where.push(scopeSql.clause);
+        params.push(...scopeSql.params);
+      }
+    }
+
+    params.push(limit);
+
+    const sql = `
+      SELECT
+        memories_fts_anchors.id AS id,
+        bm25(memories_fts_anchors, 0.0, 4.0, 8.0, 2.5, 2.0, 1.0) AS score
+      FROM memories_fts_anchors
+      INNER JOIN memories m ON m.id = memories_fts_anchors.id
+      WHERE ${where.join(' AND ')}
+      ORDER BY score ASC
+      LIMIT ?
+    `;
+
+    const rows = db.all(sql, params);
+    return rows.map((row) => ({
+      id: String(row.id),
+      bm25Raw: Number(row.score ?? 0),
+    }));
+  }
+
+  /**
    * Execute an FTS5 `trigram` BM25 query for arbitrary >= 3-char CJK/Latin substring recall.
    * Returns [] cleanly if trigram FTS5 is unavailable.
    */
@@ -1946,6 +2040,136 @@ export class SqliteIndexStore {
         [id]
       );
     });
+  }
+
+  /** Check whether `memoryId` has already been injected into `sessionId` in SQLite `prefetch_sessions`. */
+  hasPrefetchSessionInjected(sessionId: string, memoryId: string): boolean {
+    const sid = sessionId.trim();
+    const mid = memoryId.trim();
+    if (!sid || !mid) return false;
+    const db = this.ensureDb();
+    const row = db.get(
+      'SELECT 1 AS hit FROM prefetch_sessions WHERE session_id = ? AND memory_id = ? LIMIT 1',
+      [sid, mid]
+    );
+    return row !== null;
+  }
+
+  /** Return all memory IDs recorded in SQLite `prefetch_sessions` for `sessionId`. */
+  getPrefetchSessionIds(sessionId: string): string[] {
+    const sid = sessionId.trim();
+    if (!sid) return [];
+    const db = this.ensureDb();
+    const rows = db.all(
+      'SELECT memory_id FROM prefetch_sessions WHERE session_id = ? ORDER BY injected_at ASC, memory_id ASC',
+      [sid]
+    );
+    return rows.map((r) => String(r.memory_id));
+  }
+
+  /**
+   * Atomically record injected `memoryIds` into SQLite `prefetch_sessions` and prune
+   * expired or excess sessions/rows cleanly (eliminates unlocked `prefetch-sessions.json` race).
+   */
+  recordPrefetchSessionInjections(
+    sessionId: string,
+    memoryIds: string[],
+    injectedAt?: string,
+    options?: {
+      maxSessions?: number;
+      maxIdsPerSession?: number;
+      sessionTtlMs?: number;
+      nowMs?: number;
+    }
+  ): void {
+    const sid = sessionId.trim();
+    const cleanIds = Array.from(
+      new Set(memoryIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    );
+    if (!sid || cleanIds.length === 0) return;
+
+    const ts = injectedAt ?? new Date().toISOString();
+    const nowMs =
+      options?.nowMs ??
+      (Number.isFinite(Date.parse(ts)) ? Date.parse(ts) : Date.now());
+    const ttlMs = Math.max(1_000, options?.sessionTtlMs ?? 7 * 86_400_000);
+    const maxSessions = Math.max(1, Math.floor(options?.maxSessions ?? 200));
+    const maxIdsPerSession = Math.max(
+      1,
+      Math.floor(options?.maxIdsPerSession ?? 500)
+    );
+    const cutoffIso = new Date(nowMs - ttlMs).toISOString();
+
+    this.withTransaction(() => {
+      const db = this.ensureDb();
+      for (const mid of cleanIds) {
+        db.run(
+          `INSERT INTO prefetch_sessions (session_id, memory_id, injected_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(session_id, memory_id) DO UPDATE SET
+             injected_at = excluded.injected_at`,
+          [sid, mid, ts]
+        );
+      }
+
+      // Prune expired rows across all sessions
+      db.run('DELETE FROM prefetch_sessions WHERE injected_at < ?', [cutoffIso]);
+
+      // Cap per-session IDs (keep newest)
+      const countRow = db.get(
+        'SELECT COUNT(*) AS cnt FROM prefetch_sessions WHERE session_id = ?',
+        [sid]
+      );
+      const curCount = Number(countRow?.cnt ?? 0);
+      if (curCount > maxIdsPerSession) {
+        const excess = curCount - maxIdsPerSession;
+        db.run(
+          `DELETE FROM prefetch_sessions
+           WHERE session_id = ? AND memory_id IN (
+             SELECT memory_id FROM prefetch_sessions
+             WHERE session_id = ?
+             ORDER BY injected_at ASC, memory_id ASC
+             LIMIT ?
+           )`,
+          [sid, sid, excess]
+        );
+      }
+
+      // Cap total distinct sessions (LRU by max injected_at)
+      const sessions = db.all(
+        `SELECT session_id, MAX(injected_at) AS last_at
+         FROM prefetch_sessions
+         GROUP BY session_id
+         ORDER BY last_at ASC, session_id ASC`
+      );
+      if (sessions.length > maxSessions) {
+        const toDrop = sessions.length - maxSessions;
+        for (let i = 0; i < toDrop; i++) {
+          db.run('DELETE FROM prefetch_sessions WHERE session_id = ?', [
+            String(sessions[i]!.session_id),
+          ]);
+        }
+      }
+    });
+  }
+
+  /** Clear all SQLite `prefetch_sessions` rows for a single session. */
+  clearPrefetchSession(sessionId: string): void {
+    const sid = sessionId.trim();
+    if (!sid) return;
+    this.withTransaction(() => {
+      const db = this.ensureDb();
+      db.run('DELETE FROM prefetch_sessions WHERE session_id = ?', [sid]);
+    });
+  }
+
+  /** Return count of distinct active sessions tracked in SQLite `prefetch_sessions`. */
+  getPrefetchSessionCount(): number {
+    const db = this.ensureDb();
+    const row = db.get(
+      'SELECT COUNT(DISTINCT session_id) AS cnt FROM prefetch_sessions'
+    );
+    return Number(row?.cnt ?? 0);
   }
 
   /** Read observability metrics for a single memory ID. */
@@ -2374,17 +2598,18 @@ export class SqliteIndexStore {
     const trustLevel = resolveTrustLevel(entry.trustLevel, entry.status);
     const keywords = entry.keywords ?? [];
     const anchors = entry.anchors ?? [];
+    const { env, symptom } = readContextualFields(entry);
     const pinned = entry.pinned === true ? 1 : 0;
     const needsReview = entry.needsReview === true ? 1 : 0;
 
     db.run(
       `INSERT OR REPLACE INTO memories (
         id, title, content, summary, type, scope, tags_json,
-        keywords_json, anchors_json, pinned, expires_at, needs_review, review_reason,
+        keywords_json, anchors_json, env, symptom, pinned, expires_at, needs_review, review_reason,
         status, confidence, supersedes, superseded_by, source_json,
         created_at, updated_at, valid_from, valid_to, recorded_at, trust_level,
         last_accessed_at, access_count, file_path
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         entry.id,
         entry.title,
@@ -2395,6 +2620,8 @@ export class SqliteIndexStore {
         JSON.stringify(entry.tags ?? []),
         keywords.length > 0 ? JSON.stringify(keywords) : null,
         anchors.length > 0 ? JSON.stringify(anchors) : null,
+        env ?? null,
+        symptom ?? null,
         pinned,
         entry.expiresAt ?? null,
         needsReview,
@@ -2418,6 +2645,8 @@ export class SqliteIndexStore {
 
     const keywordsJoined = keywords.join(' ');
     const tagsJoined = (entry.tags ?? []).join(' ');
+    const anchorsJoined = anchors.join(' ');
+    const contextualText = buildContextualIndexText(entry);
     const contentWithAnchors = buildFtsContentText(entry);
 
     if (this.ftsAvailable) {
@@ -2429,9 +2658,25 @@ export class SqliteIndexStore {
           entry.id,
           tokenizeForFts(entry.title),
           tokenizeForFts(keywordsJoined),
-          tokenizeForFts(entry.summary ?? ''),
-          tokenizeForFts(contentWithAnchors),
+          tokenizeForFts(entry.summary ?? symptom ?? ''),
+          tokenizeForFts(contextualText),
           tokenizeForFts(tagsJoined),
+        ]
+      );
+    }
+
+    if (this.anchorsFtsAvailable) {
+      db.run('DELETE FROM memories_fts_anchors WHERE id = ?', [entry.id]);
+      db.run(
+        `INSERT INTO memories_fts_anchors (id, title, anchors, tags, env, scope)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          entry.id,
+          tokenizeForFts(entry.title),
+          tokenizeForFts(anchorsJoined),
+          tokenizeForFts(tagsJoined),
+          tokenizeForFts(env ?? ''),
+          tokenizeForFts(entry.scope),
         ]
       );
     }
@@ -2633,6 +2878,13 @@ function rowToMemoryMeta(row: SqliteRow): MemoryMetaRow {
 
   if (keywords.length > 0) meta.keywords = keywords;
   if (anchors.length > 0) meta.anchors = anchors;
+  // @contract: src/types.ts
+  if (typeof row.env === 'string' && row.env.trim().length > 0) {
+    meta.env = row.env;
+  }
+  if (typeof row.symptom === 'string' && row.symptom.trim().length > 0) {
+    meta.symptom = row.symptom;
+  }
   if (Number(row.pinned ?? 0) === 1) meta.pinned = true;
   if (typeof row.expires_at === 'string') meta.expiresAt = row.expires_at;
   if (Number(row.needs_review ?? 0) === 1) meta.needsReview = true;

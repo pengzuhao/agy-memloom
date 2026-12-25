@@ -162,15 +162,22 @@ export class HashLocalEmbeddingProvider implements EmbeddingProvider {
         addFeature(`wb:${word}_${words[i + 1]!}`, 1.4);
       }
 
-      // Character 3-grams and 4-grams capture morphological/prefix similarity
-      if (word.length >= 3) {
+      // Character 3-grams and 4-grams capture morphological/prefix similarity.
+      // Exclude <=3-char pure numeric tokens (e.g. "499", "502", "503") and purely numeric
+      // char 3-grams so status codes like "499" never collide with unrelated "4990ms".
+      const isShortPureNumeric = /^\d{1,3}$/.test(word);
+      if (word.length >= 3 && !isShortPureNumeric) {
         const padded = `^${word}$`;
         for (let j = 0; j <= padded.length - 3; j++) {
-          addFeature(`c3:${padded.slice(j, j + 3)}`, 0.7);
+          const gram = padded.slice(j, j + 3);
+          if (/^\^?\d{2,3}\$?$/.test(gram)) continue;
+          addFeature(`c3:${gram}`, 0.7);
         }
         if (word.length >= 4) {
           for (let j = 0; j <= padded.length - 4; j++) {
-            addFeature(`c4:${padded.slice(j, j + 4)}`, 0.6);
+            const gram = padded.slice(j, j + 4);
+            if (/^\^?\d{2,4}\$?$/.test(gram)) continue;
+            addFeature(`c4:${gram}`, 0.6);
           }
         }
       }

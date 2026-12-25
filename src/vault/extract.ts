@@ -281,7 +281,70 @@ const VERSION_PRECONDITION_RE =
   /\b(?:Node(?:\.js)?|PostgreSQL|Postgres|SQLite|Python|Go|Golang|Kubernetes|K8s|Docker|Helm|Redis|Nginx|TypeScript|Vitest|React|macOS|Ubuntu|Debian|Alpine|v)\s*(?:>=|<=|>|<|==|=)?\s*v?\d+\.\d+(?:\.\d+)?\+?(?:\s*-\s*\d+(?:\.\d+)?)?/gi;
 
 const CLI_COMMAND_PREFIX_RE =
-  /^(?:kubectl|helm|docker|docker-compose|git|npm|npx|pnpm|yarn|vitest|pytest|go|cargo|systemctl|journalctl|curl|psql|redis-cli|sqlite3|nginx|ssh|scp|rsync|chmod|chown|make|tsc|node|python3?|PRAGMA)\b/i;
+  /^(?:kubectl|helm|docker|docker-compose|git|npm|npx|pnpm|yarn|vitest|pytest|go|cargo|systemctl|journalctl|curl|psql|pg_dump|pg_restore|redis-cli|sqlite3|nginx|ssh|scp|rsync|chmod|chown|make|tsc|node|python3?|PRAGMA|aliyun|tccli|ferret9|ossutil|gh|crane)\b/i;
+
+/** Default anchor cap for general memory types. */
+export const DEFAULT_MAX_ANCHORS = 12;
+/** Expanded anchor cap for `postmortem` and `rule` entries carrying rich technical signals. */
+export const POSTMORTEM_RULE_MAX_ANCHORS = 24;
+
+const BANNED_EXACT_AGENT_ANCHORS = new Set<string>([
+  'ui-dev',
+  'dream-dev',
+  'vault-cleaner',
+  'retrieval-sql-dev',
+  'mcp-ide-dev',
+  'vault-dream-dev',
+  'ingest-sync-dev',
+  'swarm-monitor',
+  'code-reviewer',
+  'test-runner',
+  'doc-writer',
+]);
+
+const BANNED_AGENT_SUFFIX_RE =
+  /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*-(?:dev|auditor|researcher|cleaner|reviewer|planner|architect|coordinator|worker|agent|helper|verifier|shepherd|monitor|orchestrator|investigator)$/i;
+
+/**
+ * Return true when a candidate anchor is a generic kebab-case swarm/agent worker name
+ * (e.g. `ui-dev`, `dream-dev`, `vault-cleaner`, `security-auditor`, `web-researcher`)
+ * that would pollute technical anchor extraction.
+ */
+export function isBannedAgentAnchor(candidate: string): boolean {
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  // Never ban CLI flags (`--dev`), paths (`/foo/bar-dev`), backslash commands, or key=val pairs
+  if (/^[-/\\[]/.test(trimmed) || /[/:=.\\ ]/.test(trimmed)) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+  if (BANNED_EXACT_AGENT_ANCHORS.has(lower)) {
+    return true;
+  }
+  return BANNED_AGENT_SUFFIX_RE.test(lower);
+}
+
+/** Resolve default anchor cap based on memory type (`24` for `postmortem`/`rule`, `12` otherwise). */
+export function resolveMaxAnchorsForType(type?: string): number {
+  return type === 'postmortem' || type === 'rule'
+    ? POSTMORTEM_RULE_MAX_ANCHORS
+    : DEFAULT_MAX_ANCHORS;
+}
+
+const BACKSLASH_META_CMD_RE =
+  /(?:^|[\s(`'"])(\\[a-zA-Z][a-zA-Z0-9_-]{2,32})(?=$|[\s)`'",:;。，])/g;
+
+const CLI_LONG_FLAG_RE =
+  /(?:^|[\s(`'"])(--[a-zA-Z0-9][a-zA-Z0-9-]{2,40}(?:=[^\s)`'",;]+)?)(?=$|[\s)`'",;。，])/g;
+
+const ROUTE_OR_ABS_PATH_RE =
+  /(?:^|[\s(`'"])(\/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+)(?=$|[\s)`'",:;。，])/g;
+
+const BRACKETED_LOG_PREFIX_RE =
+  /(\[[a-zA-Z][a-zA-Z0-9_-]*[._:][a-zA-Z0-9_.-]{1,40}\](?!\()(?:\s*[A-Za-z0-9][A-Za-z0-9 _.:-]{2,56}\.?)?)/g;
+
+const IPV4_OR_WILDCARD_RE =
+  /\b(\d{1,3}\.\d{1,3}\.(?:\d{1,3}|x)\.(?:\d{1,3}|x)(?:\/\d{1,2})?)\b/gi;
 
 const CONFIG_KV_RE =
   /\b(?:[a-z][a-z0-9_.-]{1,32}(?:=|:)(?:[a-zA-Z0-9_./:@+-]{1,40})|[A-Z][A-Z0-9_]{2,36}(?:=[a-zA-Z0-9_./:@+-]{1,40})?)\b/g;
@@ -482,23 +545,33 @@ export function extractBilingualKeywords(
 
 /**
  * Lightweight zero-LLM extractor for hard technical anchors that consolidation MUST
- * preserve verbatim: error codes, CLI commands, config keys/values, and version preconditions.
+ * preserve verbatim: error codes, CLI commands, syntax-prefixed tokens (`\restrict`,
+ * `--no-owner`, `/internal/admin`, `[eci.imagecache]`), config keys/values, and
+ * version preconditions.
+ *
+ * Raises default anchor cap from `12` to `24` for `postmortem`/`rule` entries.
  */
 export function extractHardAnchors(
   title: string,
   content: string,
-  maxCount = 12
+  maxCountOrOptions?: number | { maxCount?: number; type?: string }
 ): string[] {
+  const maxCount =
+    typeof maxCountOrOptions === 'number'
+      ? maxCountOrOptions
+      : (maxCountOrOptions?.maxCount ??
+        resolveMaxAnchorsForType(maxCountOrOptions?.type));
   const combined = redactSecrets(`${title || ''}\n${content || ''}`);
   const seen = new Set<string>();
   const anchors: string[] = [];
 
-  const add = (raw: string): boolean => {
-    const cleaned = redactSecrets(raw)
+  const add = (raw: string, preserveTrailingDot = false): boolean => {
+    let cleaned = redactSecrets(raw)
       .trim()
-      .replace(/^[$#]\s+/, '')
-      .replace(/[.,;。，；]+$/, '')
-      .trim();
+      .replace(/^[$#]\s+/, '');
+    cleaned = preserveTrailingDot
+      ? cleaned.replace(/[,;。，；]+$/, '').trim()
+      : cleaned.replace(/[.,;。，；]+$/, '').trim();
     if (
       !cleaned ||
       cleaned.length < 3 ||
@@ -512,25 +585,44 @@ export function extractHardAnchors(
     if (/\[REDACTED/i.test(cleaned)) {
       return false;
     }
+    // Ban generic kebab-case agent/worker names from polluting technical anchors
+    if (isBannedAgentAnchor(cleaned)) {
+      return false;
+    }
     if (seen.has(cleaned)) return false;
     seen.add(cleaned);
     anchors.push(cleaned);
     return anchors.length >= maxCount;
   };
 
-  // 1. Inline backticked commands, flags, config keys, PRAGMAs, error codes
+  // 1. Inline backticked commands, flags, syntax-prefixed tokens, config keys, PRAGMAs, error codes
   for (const m of combined.matchAll(/`([^`\n]{3,110})`/g)) {
     const snippet = m[1]?.trim() ?? '';
     if (!snippet) continue;
     const isCommand = CLI_COMMAND_PREFIX_RE.test(snippet);
+    const isLeadingSyntaxPrefix =
+      /^\\[a-zA-Z_][a-zA-Z0-9_-]*(?:\s+[^\s]{1,40})?$/.test(snippet) ||
+      /^\/[a-zA-Z0-9._~/-]{2,80}$/.test(snippet) ||
+      /^\[[a-zA-Z][a-zA-Z0-9_-]*[._:][a-zA-Z0-9_.-]{1,40}\](?:[^\n`]{0,60})?$/.test(
+        snippet
+      );
+    const isIpv4Pattern =
+      /^\d{1,3}\.\d{1,3}\.(?:\d{1,3}|x)\.(?:\d{1,3}|x)(?:\/\d{1,2})?$/i.test(
+        snippet
+      );
     const isConfigOrFlag =
       /^--[a-z0-9][a-z0-9-]*(=[^\s]+)?$/i.test(snippet) ||
       /^[a-zA-Z_][a-zA-Z0-9_.-]*[:=][^\s]+$/.test(snippet) ||
       /^[A-Z][A-Z0-9_]{3,}$/.test(snippet) ||
       /^[a-z][a-z0-9]*[-_][a-z0-9-_]+$/i.test(snippet) ||
       /\([^)]{1,40}\)/.test(snippet);
-    if (isCommand || isConfigOrFlag) {
-      if (add(snippet)) return anchors;
+    if (isCommand || isLeadingSyntaxPrefix || isIpv4Pattern || isConfigOrFlag) {
+      const keepDot = snippet.startsWith('[') && snippet.endsWith('.');
+      if (add(snippet, keepDot)) return anchors;
+      if (snippet.startsWith('[')) {
+        const tagOnly = snippet.match(/^(\[[^\]]+\])/)?.[1];
+        if (tagOnly && tagOnly !== snippet && add(tagOnly)) return anchors;
+      }
     }
   }
 
@@ -546,6 +638,44 @@ export function extractHardAnchors(
       stripped.length <= 120
     ) {
       if (add(stripped)) return anchors;
+    }
+  }
+
+  // 2b. Leading-syntax technical prefixes in prose: `\restrict`, `--no-owner`, `/internal/admin`, `[eci.imagecache]...`, IPv4/wildcard IPv4
+  for (const m of combined.matchAll(BACKSLASH_META_CMD_RE)) {
+    if (m[1] && add(m[1])) return anchors;
+  }
+  for (const m of combined.matchAll(BRACKETED_LOG_PREFIX_RE)) {
+    const full = m[1]?.trim() ?? '';
+    if (!full) continue;
+    if (add(full, full.endsWith('.'))) return anchors;
+    const tagOnly = full.match(/^(\[[^\]]+\])/)?.[1];
+    if (tagOnly && tagOnly !== full && add(tagOnly)) return anchors;
+  }
+  for (const m of combined.matchAll(CLI_LONG_FLAG_RE)) {
+    const flag = m[1]?.trim() ?? '';
+    if (flag && !/^--(?:help|version)$/i.test(flag)) {
+      if (add(flag)) return anchors;
+    }
+  }
+  for (const m of combined.matchAll(ROUTE_OR_ABS_PATH_RE)) {
+    const route = m[1]?.trim() ?? '';
+    if (route && add(route)) return anchors;
+  }
+  for (const m of combined.matchAll(IPV4_OR_WILDCARD_RE)) {
+    const ip = m[1]?.trim() ?? '';
+    const octets = ip.split('/')[0]?.split('.') ?? [];
+    const first = Number(octets[0]);
+    const second = Number(octets[1]);
+    if (
+      Number.isFinite(first) &&
+      first >= 1 &&
+      first <= 255 &&
+      Number.isFinite(second) &&
+      second >= 0 &&
+      second <= 255
+    ) {
+      if (add(ip)) return anchors;
     }
   }
 

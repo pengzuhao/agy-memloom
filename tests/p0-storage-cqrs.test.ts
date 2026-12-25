@@ -118,7 +118,7 @@ describe('P0 Deliverable 1: SqliteDriver adapter (node:sqlite + WASM fallback)',
   it('probes runtime capabilities and honors MEMLOOM_SQLITE_DRIVER=wasm', () => {
     const caps = probeSqliteDriverCapabilities();
     expect(caps.nodeVersion).toBe(process.versions.node);
-    expect(['node', 'wasm']).toContain(caps.selectedAutoDriver);
+    expect(['better-sqlite3', 'node', 'wasm']).toContain(caps.selectedAutoDriver);
 
     const prev = process.env.MEMLOOM_SQLITE_DRIVER;
     try {
@@ -308,7 +308,7 @@ describe('P0 Deliverable 2: Schema v4 (entities, memory_edges, listMemoryMeta, c
     try {
       store.open();
       expect(store.getSchemaVersion()).toBe(SCHEMA_VERSION);
-      expect(SCHEMA_VERSION).toBe('4');
+      expect(SCHEMA_VERSION).toBe('5');
 
       const entitiesA = store.getEntitiesForMemory('v3-postmortem-a');
       expect(entitiesA.some((e) => e.kind === 'error_code' && e.name === 'ECONNREFUSED')).toBe(true);

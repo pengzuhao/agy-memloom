@@ -8,7 +8,77 @@ import type {
 import type { SqliteDatabaseAdapter, SqliteRow } from './sqlite-driver.js';
 import { tokenizeForFts } from './tokenizer.js';
 
-export const SCHEMA_VERSION = '4';
+export const SCHEMA_VERSION = '5';
+
+/** FTS5 unicode61 tokenizer preserving technical syntax prefixes (`_`, `-`, `.`, `/`, `:`, `\`). */
+export const FTS5_TOKENIZER_CLAUSE =
+  `tokenize="unicode61 tokenchars '_-./:\\' remove_diacritics 2"`;
+
+// @contract: src/types.ts — optional env/symptom fields added by vault-dream-dev
+export interface MemoryContextualContractFields {
+  env?: string;
+  symptom?: string;
+}
+
+/** Read optional `env` / `symptom` metadata from a MemoryEntry via shared contract helper. */
+export function readContextualFields(
+  entry: MemoryEntry
+): MemoryContextualContractFields {
+  const ext = entry as MemoryEntry & MemoryContextualContractFields;
+  const env =
+    typeof ext.env === 'string' && ext.env.trim().length > 0
+      ? ext.env.trim()
+      : undefined;
+  const symptom =
+    typeof ext.symptom === 'string' && ext.symptom.trim().length > 0
+      ? ext.symptom.trim()
+      : undefined;
+  return { env, symptom };
+}
+
+/**
+ * Build deterministic Zero-LLM Contextual Indexing header prepended to FTS5 / embedding
+ * input text (NEVER modifying Markdown files on disk).
+ */
+export function buildContextualHeader(entry: MemoryEntry): string {
+  const { env, symptom } = readContextualFields(entry);
+  const metaParts: string[] = [
+    `type:${entry.type}`,
+    `scope:${entry.scope}`,
+  ];
+  if (env) {
+    metaParts.push(`env:${env}`);
+  }
+  if (entry.tags && entry.tags.length > 0) {
+    metaParts.push(`tags:${entry.tags.join(', ')}`);
+  }
+  if (entry.anchors && entry.anchors.length > 0) {
+    metaParts.push(`anchors:${entry.anchors.join(', ')}`);
+  }
+  const segments: string[] = [
+    `[${metaParts.join(' | ')}]`,
+    `Title: ${entry.title}`,
+  ];
+  const effectiveSymptom = symptom ?? entry.summary?.trim();
+  if (effectiveSymptom) {
+    segments.push(`Symptom: ${effectiveSymptom}`);
+  }
+  return segments.join(' ');
+}
+
+/**
+ * Build contextualized body text for FTS5 / embedding indexing without mutating
+ * the persisted Markdown body.
+ */
+export function buildContextualIndexText(entry: MemoryEntry): string {
+  const header = buildContextualHeader(entry);
+  const body = entry.content ?? '';
+  const anchorsTail =
+    entry.anchors && entry.anchors.length > 0
+      ? `\n${entry.anchors.join('\n')}`
+      : '';
+  return body ? `${header}\n${body}${anchorsTail}` : `${header}${anchorsTail}`;
+}
 
 export type EntityKind =
   | 'error_code'
@@ -58,6 +128,10 @@ export interface MemoryMetaRow {
   tags: string[];
   keywords?: string[];
   anchors?: string[];
+  // @contract: src/types.ts
+  env?: string;
+  // @contract: src/types.ts
+  symptom?: string;
   pinned?: boolean;
   expiresAt?: string;
   needsReview?: boolean;
@@ -106,6 +180,7 @@ export interface TimelineResult {
 
 export interface SchemaInitResult {
   ftsAvailable: boolean;
+  anchorsFtsAvailable: boolean;
   trigramAvailable: boolean;
   migratedFromVersion?: string;
 }
@@ -544,20 +619,28 @@ function rowToBasicEntry(row: SqliteRow): MemoryEntry {
   if (typeof row.last_accessed_at === 'string') {
     entry.lastAccessedAt = row.last_accessed_at;
   }
+  // @contract: src/types.ts
+  const ext = entry as MemoryEntry & MemoryContextualContractFields;
+  if (typeof row.env === 'string' && row.env.trim().length > 0) {
+    ext.env = row.env;
+  }
+  if (typeof row.symptom === 'string' && row.symptom.trim().length > 0) {
+    ext.symptom = row.symptom;
+  }
 
   return entry;
 }
 
 /**
- * Initialize or migrate SQLite schema idempotently to Schema v4.
+ * Initialize or migrate SQLite schema idempotently to Schema v5.
  *
- * Pure read-only fast path: when `meta.schema_version === '4'` AND the v4 tables
+ * Pure read-only fast path: when `meta.schema_version === '5'` AND the v5 tables
  * already exist, performs ZERO DDL or write transactions on open!
  */
 export function initializeAndMigrateSchema(
   db: SqliteDatabaseAdapter
 ): SchemaInitResult {
-  // Fast read-only path for already-migrated v4 databases (avoids write txn on open!)
+  // Fast read-only path for already-migrated v5 databases (avoids write txn on open!)
   try {
     if (tableExists(db, 'meta')) {
       const versionRow = db.get(
@@ -568,13 +651,17 @@ export function initializeAndMigrateSchema(
         String(versionRow.value) === SCHEMA_VERSION &&
         tableExists(db, 'memories') &&
         tableExists(db, 'entities') &&
-        tableExists(db, 'memory_edges')
+        tableExists(db, 'memory_edges') &&
+        tableExists(db, 'prefetch_sessions') &&
+        (!db.supportsFts5 || tableExists(db, 'memories_fts_anchors'))
       ) {
         const ftsAvailable =
           db.supportsFts5 && tableExists(db, 'memories_fts');
+        const anchorsFtsAvailable =
+          db.supportsFts5 && tableExists(db, 'memories_fts_anchors');
         const trigramAvailable =
           db.supportsFts5 && tableExists(db, 'memories_fts_trigram');
-        return { ftsAvailable, trigramAvailable };
+        return { ftsAvailable, anchorsFtsAvailable, trigramAvailable };
       }
     }
   } catch {
@@ -609,6 +696,8 @@ export function initializeAndMigrateSchema(
       tags_json TEXT NOT NULL,
       keywords_json TEXT,
       anchors_json TEXT,
+      env TEXT,
+      symptom TEXT,
       pinned INTEGER NOT NULL DEFAULT 0,
       expires_at TEXT,
       needs_review INTEGER NOT NULL DEFAULT 0,
@@ -659,6 +748,16 @@ export function initializeAndMigrateSchema(
       read_count INTEGER NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE IF NOT EXISTS prefetch_sessions (
+      session_id TEXT NOT NULL,
+      memory_id TEXT NOT NULL,
+      injected_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, memory_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_prefetch_sessions_injected_at
+      ON prefetch_sessions(injected_at);
+
     CREATE TABLE IF NOT EXISTS entities (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -687,6 +786,7 @@ export function initializeAndMigrateSchema(
   `);
 
   let ftsAvailable = false;
+  let anchorsFtsAvailable = false;
   let trigramAvailable = false;
 
   if (db.supportsFts5) {
@@ -699,7 +799,7 @@ export function initializeAndMigrateSchema(
           summary_text,
           content_text,
           tags_text,
-          tokenize="unicode61 tokenchars '_' remove_diacritics 2"
+          ${FTS5_TOKENIZER_CLAUSE}
         );
       `);
       ftsAvailable = true;
@@ -708,6 +808,23 @@ export function initializeAndMigrateSchema(
     }
 
     if (ftsAvailable) {
+      try {
+        db.exec(`
+          CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts_anchors USING fts5(
+            id UNINDEXED,
+            title,
+            anchors,
+            tags,
+            env,
+            scope,
+            ${FTS5_TOKENIZER_CLAUSE}
+          );
+        `);
+        anchorsFtsAvailable = true;
+      } catch {
+        anchorsFtsAvailable = false;
+      }
+
       try {
         db.exec(`
           CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts_trigram USING fts5(
@@ -730,6 +847,7 @@ export function initializeAndMigrateSchema(
   migrateToV2(db);
   migrateToV3(db, ftsAvailable, trigramAvailable);
   migrateToV4(db, previousVersion);
+  migrateToV5(db, previousVersion, ftsAvailable, anchorsFtsAvailable);
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_memories_valid_from ON memories(valid_from);
@@ -748,6 +866,7 @@ export function initializeAndMigrateSchema(
 
   return {
     ftsAvailable,
+    anchorsFtsAvailable,
     trigramAvailable,
     ...(previousVersion && previousVersion !== SCHEMA_VERSION
       ? { migratedFromVersion: previousVersion }
@@ -928,5 +1047,138 @@ function migrateToV4(
   for (const row of rows) {
     const entry = rowToBasicEntry(row);
     syncMemoryGraphRows(db, entry);
+  }
+}
+
+/**
+ * Migrate cleanly from v1/v2/v3/v4 -> v5:
+ * - Add optional `env` and `symptom` columns to `memories`.
+ * - Ensure `prefetch_sessions` table exists.
+ * - Upgrade `memories_fts` tokenizer to `unicode61 tokenchars '_-./:\' remove_diacritics 2`
+ *   with Zero-LLM Contextual Indexing + Intl.Segmenter word segmentation.
+ * - Create and backfill dedicated `memories_fts_anchors` virtual table so 200-line bodies
+ *   never dilute exact anchor BM25 `|D|`.
+ */
+function migrateToV5(
+  db: SqliteDatabaseAdapter,
+  previousVersion: string | undefined,
+  ftsAvailable: boolean,
+  anchorsFtsAvailable: boolean
+): void {
+  const cols = db.all('PRAGMA table_info(memories)');
+  const existing = new Set<string>(cols.map((c) => String(c.name)));
+  for (const col of ['env', 'symptom']) {
+    if (!existing.has(col)) {
+      db.exec(`ALTER TABLE memories ADD COLUMN ${col} TEXT`);
+    }
+  }
+
+  if (!ftsAvailable) {
+    return;
+  }
+
+  const prevNum = previousVersion ? Number.parseInt(previousVersion, 10) : 0;
+  const ftsMasterRow = db.get(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories_fts'"
+  );
+  const ftsSql = typeof ftsMasterRow?.sql === 'string' ? ftsMasterRow.sql : '';
+  const hasNewTokenchars = ftsSql.includes("_-./:\\");
+
+  const memCnt = Number(
+    db.get('SELECT COUNT(*) AS cnt FROM memories')?.cnt ?? 0
+  );
+
+  const needRebuildMainFts =
+    !hasNewTokenchars || (Number.isFinite(prevNum) && prevNum > 0 && prevNum < 5);
+
+  if (needRebuildMainFts) {
+    db.exec(`
+      DROP TABLE IF EXISTS memories_fts;
+      CREATE VIRTUAL TABLE memories_fts USING fts5(
+        id UNINDEXED,
+        title_text,
+        keywords_text,
+        summary_text,
+        content_text,
+        tags_text,
+        ${FTS5_TOKENIZER_CLAUSE}
+      );
+    `);
+  }
+
+  let needRebuildAnchorsFts = false;
+  if (anchorsFtsAvailable) {
+    const anchorsMasterRow = db.get(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories_fts_anchors'"
+    );
+    const anchorsSql =
+      typeof anchorsMasterRow?.sql === 'string' ? anchorsMasterRow.sql : '';
+    const anchorsHasNewTokenchars = anchorsSql.includes("_-./:\\");
+    const anchorsCnt = Number(
+      db.get('SELECT COUNT(*) AS cnt FROM memories_fts_anchors')?.cnt ?? 0
+    );
+    if (
+      !anchorsHasNewTokenchars ||
+      (Number.isFinite(prevNum) && prevNum > 0 && prevNum < 5) ||
+      (memCnt > 0 && anchorsCnt === 0)
+    ) {
+      db.exec(`
+        DROP TABLE IF EXISTS memories_fts_anchors;
+        CREATE VIRTUAL TABLE memories_fts_anchors USING fts5(
+          id UNINDEXED,
+          title,
+          anchors,
+          tags,
+          env,
+          scope,
+          ${FTS5_TOKENIZER_CLAUSE}
+        );
+      `);
+      needRebuildAnchorsFts = true;
+    }
+  }
+
+  if (memCnt === 0 || (!needRebuildMainFts && !needRebuildAnchorsFts)) {
+    return;
+  }
+
+  const rows = db.all('SELECT * FROM memories');
+  for (const row of rows) {
+    const entry = rowToBasicEntry(row);
+    const { env, symptom } = readContextualFields(entry);
+    const keywordsJoined = (entry.keywords ?? []).join(' ');
+    const tagsJoined = (entry.tags ?? []).join(' ');
+    const anchorsJoined = (entry.anchors ?? []).join(' ');
+    const contextualText = buildContextualIndexText(entry);
+
+    if (needRebuildMainFts) {
+      db.run(
+        `INSERT INTO memories_fts (id, title_text, keywords_text, summary_text, content_text, tags_text)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          entry.id,
+          tokenizeForFts(entry.title),
+          tokenizeForFts(keywordsJoined),
+          tokenizeForFts(entry.summary ?? symptom ?? ''),
+          tokenizeForFts(contextualText),
+          tokenizeForFts(tagsJoined),
+        ]
+      );
+    }
+
+    if (needRebuildAnchorsFts && anchorsFtsAvailable) {
+      db.run(
+        `INSERT INTO memories_fts_anchors (id, title, anchors, tags, env, scope)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          entry.id,
+          tokenizeForFts(entry.title),
+          tokenizeForFts(anchorsJoined),
+          tokenizeForFts(tagsJoined),
+          tokenizeForFts(env ?? ''),
+          tokenizeForFts(entry.scope),
+        ]
+      );
+    }
   }
 }
