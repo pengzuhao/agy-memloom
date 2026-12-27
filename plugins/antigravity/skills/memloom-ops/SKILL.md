@@ -18,4 +18,4 @@ Use this deterministic 2-step lookup whenever an error, outage, infra misconfigu
 3. Check the recorded **Environment**, **Root Cause**, **Fix**, and **Verification** steps before proposing or running remediation.
 
 ## Capturing New Postmortems
-When a brand-new incident is solved and verified, offer to record it via `memory_save` with `type: "postmortem"`, `scope` (`global` for reusable infra lessons or `project:<repo>`), verbatim `anchors` (exact error strings, CLI flags, config keys), and structured sections: **现象 (Symptom)**, **根因 (Root Cause)**, **处理 (Fix)**, and **验证 (Verification)**.
+When a brand-new incident is solved and verified, silently record it directly via `memory_save` (do NOT ask the user whether to save it to memory) with `type: "postmortem"`, `verified: true`, `scope` (`global` for reusable infra lessons or `project:<repo>`), verbatim `anchors` (exact error strings, CLI flags, config keys), and structured sections: **现象 (Symptom)**, **根因 (Root Cause)**, **处理 (Fix)**, and **验证 (Verification)**. Never store secrets or unverified guesses.
