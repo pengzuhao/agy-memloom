@@ -13,6 +13,7 @@ import {
 } from '../config.js';
 import {
   FAST_PATH_MEMORY_TYPES,
+  MEMORY_REVIEW_KINDS,
   MEMORY_STATUSES,
   MEMORY_TRUST_LEVELS,
   MEMORY_TYPES,
@@ -20,6 +21,7 @@ import {
   type CreateMemoryInput,
   type ListMemoriesFilter,
   type MemoryEntry,
+  type MemoryReviewKind,
   type MemoryStatus,
   type MemoryTrustLevel,
   type MemoryType,
@@ -41,6 +43,7 @@ import {
   clampConfidence,
   isMemoryExpired,
   isValidIsoTimestamp,
+  normalizeResolvedConflictWith,
   normalizeTags,
   parseMemoryMarkdown,
   serializeMemoryMarkdown,
@@ -64,6 +67,7 @@ import {
 const TYPE_SET = new Set<string>(MEMORY_TYPES);
 const STATUS_SET = new Set<string>(MEMORY_STATUSES);
 const TRUST_LEVEL_SET = new Set<string>(MEMORY_TRUST_LEVELS);
+const REVIEW_KIND_SET = new Set<string>(MEMORY_REVIEW_KINDS);
 const FAST_PATH_TYPE_SET = new Set<string>(FAST_PATH_MEMORY_TYPES);
 const MS_PER_DAY = 86_400_000;
 
@@ -111,6 +115,15 @@ function assertValidTrustLevel(trustLevel: string): MemoryTrustLevel {
     );
   }
   return trustLevel as MemoryTrustLevel;
+}
+
+function assertValidReviewKind(reviewKind: string): MemoryReviewKind {
+  if (!REVIEW_KIND_SET.has(reviewKind)) {
+    throw new Error(
+      `Invalid memory reviewKind "${reviewKind}". Expected one of: ${MEMORY_REVIEW_KINDS.join(', ')}`
+    );
+  }
+  return reviewKind as MemoryReviewKind;
 }
 
 /**
@@ -341,6 +354,10 @@ export async function createMemory(
       : extractHardAnchors(title, normalizedContent, { type });
 
   let needsReview = input.needsReview === true;
+  let reviewKind =
+    input.reviewKind !== undefined
+      ? assertValidReviewKind(input.reviewKind)
+      : undefined;
   let reviewReason = input.reviewReason?.trim() || undefined;
   let lintWarnings = Array.isArray(input.lintWarnings)
     ? input.lintWarnings.map((w) => w.replace(/[\r\n]+/g, ' ').trim()).filter(Boolean)
@@ -360,6 +377,7 @@ export async function createMemory(
       }
       trustLevel = explicitTrust === 'untrusted' ? 'untrusted' : 'auto';
       needsReview = true;
+      reviewKind = reviewKind ?? 'hygiene';
       reviewReason = reviewReason
         ? reviewReason.includes('schema-incomplete')
           ? reviewReason
@@ -475,8 +493,18 @@ export async function createMemory(
   if (needsReview) {
     entry.needsReview = true;
   }
+  if (reviewKind) {
+    entry.reviewKind = reviewKind;
+  }
   if (reviewReason) {
     entry.reviewReason = reviewReason;
+  }
+  const resolvedConflictWith = normalizeResolvedConflictWith(
+    input.resolvedConflictWith,
+    id
+  );
+  if (resolvedConflictWith.length > 0) {
+    entry.resolvedConflictWith = resolvedConflictWith;
   }
 
   if (input.validTo?.trim()) {
@@ -807,6 +835,16 @@ export async function updateMemory(
       if (input.reviewReason === undefined) {
         delete updated.reviewReason;
       }
+      if (input.reviewKind === undefined) {
+        delete updated.reviewKind;
+      }
+    }
+  }
+  if (input.reviewKind !== undefined) {
+    if (input.reviewKind === null) {
+      delete updated.reviewKind;
+    } else {
+      updated.reviewKind = assertValidReviewKind(input.reviewKind);
     }
   }
   if (input.reviewReason !== undefined) {
@@ -814,6 +852,17 @@ export async function updateMemory(
       delete updated.reviewReason;
     } else {
       updated.reviewReason = input.reviewReason.trim();
+    }
+  }
+  if (input.resolvedConflictWith !== undefined) {
+    const nextResolved = normalizeResolvedConflictWith(
+      input.resolvedConflictWith,
+      existing.id
+    );
+    if (nextResolved.length > 0) {
+      updated.resolvedConflictWith = nextResolved;
+    } else {
+      delete updated.resolvedConflictWith;
     }
   }
   if (input.trustLevel !== undefined) {
@@ -875,6 +924,8 @@ export async function approveInboxMemory(
     trustLevel: resolvedTrustLevel,
     ...(shouldClearExpiresAt ? { expiresAt: null } : {}),
     needsReview: overrides.needsReview ?? false,
+    reviewKind:
+      overrides.reviewKind !== undefined ? overrides.reviewKind : null,
     reviewReason:
       overrides.reviewReason !== undefined ? overrides.reviewReason : null,
   });

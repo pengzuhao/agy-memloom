@@ -79,6 +79,7 @@ import {
 } from './consolidator/dedup.js';
 import {
   MAX_SCOPE_REVIEW_CANDIDATES,
+  MS_PER_DAY,
   SCOPE_PROMOTION_TYPES,
   countNewInboxMarkdownFilesSince,
   detectConcreteProjectScopeInText,
@@ -577,7 +578,11 @@ export class DreamEngine {
       // Phase 2 (Gather Signal): relative dates, near-duplicates, medium-similarity queue, and potential conflicts
       const dateCandidates = this.gatherDateCandidates(batchActive, ranAt);
       const { duplicates, conflicts, mediumSimilarityPairs } =
-        await gatherPairSignals(batchActive, this.similarityFinder);
+        await gatherPairSignals(
+          batchActive,
+          this.similarityFinder,
+          Array.from(activeMap.values())
+        );
 
       // Phase 3 (Consolidate): apply date normalization, optional deep LLM pass, atomic/delta merges, conflicts
       let normalizedDates = 0;
@@ -853,17 +858,21 @@ export class DreamEngine {
       }
 
       for (const conflict of conflicts) {
-        // Non-destructive conflict handling: flag older Track 2 entry with needsReview instead of silent body rewrite
-        if (
+        // Non-destructive conflict handling: flag older Track 2 entry with needsReview + reviewKind:'conflict'
+        const conflictReasonTag = `conflict-with:${conflict.newer.id}`;
+        const canFlagConflict =
           autoApplyMerges &&
           !dryRun &&
           !isImmutableBodyMemory(conflict.older) &&
-          !conflict.older.needsReview
-        ) {
+          (!conflict.older.needsReview ||
+            (Boolean(conflict.older.reviewReason?.startsWith('conflict-with:')) &&
+              conflict.older.reviewKind !== 'conflict'));
+        if (canFlagConflict) {
           try {
             const flagged = await this.vault.update(conflict.older.id, {
               needsReview: true,
-              reviewReason: `conflict-with:${conflict.newer.id}`,
+              reviewKind: 'conflict',
+              reviewReason: conflict.older.reviewReason ?? conflictReasonTag,
             });
             touchedFilePaths.add(flagged.filePath);
             activeMap.set(flagged.id, flagged);
@@ -906,6 +915,23 @@ export class DreamEngine {
         },
       });
       for (const finding of hygiene.findings) {
+        if (!dryRun) {
+          const current = activeMap.get(finding.memoryId);
+          if (current && current.reviewKind !== 'hygiene') {
+            try {
+              const updated = await this.vault.update(finding.memoryId, {
+                needsReview: true,
+                reviewKind: 'hygiene',
+                reviewReason: current.reviewReason ?? finding.reviewReason,
+              });
+              touchedFilePaths.add(updated.filePath);
+              activeMap.set(updated.id, updated);
+              await this.onMemoryUpdated?.(updated);
+            } catch {
+              // Best-effort non-destructive reviewKind tagging
+            }
+          }
+        }
         actions.push({
           type: 'flag_review',
           applied: finding.flagged,
@@ -913,6 +939,7 @@ export class DreamEngine {
           filePath: finding.filePath,
           description: `Hygiene check flagged "${finding.memoryId}": ${finding.reviewReason}`,
           details: {
+            reviewKind: 'hygiene',
             reviewReason: finding.reviewReason,
             ...(finding.deadFileLinks.length > 0
               ? { deadFileLinks: finding.deadFileLinks }
@@ -924,32 +951,12 @@ export class DreamEngine {
         });
       }
 
-      // Build unresolved Stage 1 -> Stage 2 semanticQueue
-      const semanticQueue: DreamSemanticCandidate[] = [];
-      const seenSemanticKeys = new Set<string>();
-      const pushSemanticCandidate = (cand: DreamSemanticCandidate) => {
-        if (semanticQueue.length >= 50 || cand.memoryIds.length === 0) return;
-        const key = `${cand.kind}::${[...cand.memoryIds].sort().join(',')}`;
-        if (seenSemanticKeys.has(key)) return;
-        seenSemanticKeys.add(key);
-        semanticQueue.push(cand);
-      };
-
-      for (const entry of batch) {
-        if (entry.needsReview === true && !archivedExpiredIds.has(entry.id)) {
-          pushSemanticCandidate({
-            kind: 'needs_review',
-            memoryIds: [entry.id],
-            titles: [entry.title],
-            scope: entry.scope,
-            reason: entry.reviewReason?.trim() || `Flagged for review: "${entry.title}"`,
-          });
-        }
-      }
-
+      // Build unresolved Stage 1 -> Stage 2 semanticQueue with balanced priority quotas (cap 50)
+      // so a flood of `needs_review` items cannot starve conflicts, duplicates, or scope reviews.
+      const conflictCandidates: DreamSemanticCandidate[] = [];
       for (const conflict of conflicts) {
         if (!foldedIds.has(conflict.older.id) && !foldedIds.has(conflict.newer.id)) {
-          pushSemanticCandidate({
+          conflictCandidates.push({
             kind: 'semantic_conflict',
             memoryIds: [conflict.older.id, conflict.newer.id],
             titles: [conflict.older.title, conflict.newer.title],
@@ -960,9 +967,10 @@ export class DreamEngine {
         }
       }
 
+      const duplicateCandidates: DreamSemanticCandidate[] = [];
       for (const dup of duplicates) {
         if (!foldedIds.has(dup.target.id) && !foldedIds.has(dup.duplicate.id)) {
-          pushSemanticCandidate({
+          duplicateCandidates.push({
             kind: 'semantic_duplicate',
             memoryIds: [dup.target.id, dup.duplicate.id],
             titles: [dup.target.title, dup.duplicate.title],
@@ -972,10 +980,9 @@ export class DreamEngine {
           });
         }
       }
-
       for (const med of mediumSimilarityPairs) {
         if (!foldedIds.has(med.target.id) && !foldedIds.has(med.duplicate.id)) {
-          pushSemanticCandidate({
+          duplicateCandidates.push({
             kind: 'semantic_duplicate',
             memoryIds: [med.target.id, med.duplicate.id],
             titles: [med.target.title, med.duplicate.title],
@@ -987,6 +994,7 @@ export class DreamEngine {
       }
 
       // Conservative scope_review candidates for Stage 2 Agent semantic scope judgment
+      const scopeCandidates: DreamSemanticCandidate[] = [];
       let scopeReviewAdded = 0;
       for (const entry of batchActive) {
         if (scopeReviewAdded >= MAX_SCOPE_REVIEW_CANDIDATES) break;
@@ -1011,26 +1019,97 @@ export class DreamEngine {
           current.verbatim !== true &&
           !concreteProjectScope
         ) {
-          const beforeLen = semanticQueue.length;
-          pushSemanticCandidate({
+          scopeCandidates.push({
             kind: 'scope_review',
             memoryIds: [current.id],
             titles: [current.title],
             scope: current.scope,
             reason: `Candidate to abstract/promote ${current.type} from "${current.scope}" to "global" (no concrete repo URL/path found; keep project-scoped if truly repo-coupled)`,
           });
-          if (semanticQueue.length > beforeLen) scopeReviewAdded += 1;
+          scopeReviewAdded += 1;
         } else if (scopeLower === 'global' && concreteProjectScope) {
-          const beforeLen = semanticQueue.length;
-          pushSemanticCandidate({
+          scopeCandidates.push({
             kind: 'scope_review',
             memoryIds: [current.id],
             titles: [current.title],
             scope: current.scope,
             reason: `Candidate to bind ${current.type} from "global" to "${concreteProjectScope}" (concrete project/repo reference found; keep "global" only if truly cross-project)`,
           });
-          if (semanticQueue.length > beforeLen) scopeReviewAdded += 1;
+          scopeReviewAdded += 1;
         }
+      }
+
+      // Rule ⑦: stale 90-day zero-hit decision/lesson/fact candidates for periodic review
+      const staleCandidates: DreamSemanticCandidate[] = [];
+      const STALE_REVIEW_TYPES = new Set(['decision', 'lesson', 'fact']);
+      const STALE_REVIEW_MS = 90 * MS_PER_DAY;
+      for (const entry of batchActive) {
+        if (foldedIds.has(entry.id)) continue;
+        const current = activeMap.get(entry.id) ?? entry;
+        if (current.status !== 'active' || current.pinned === true) continue;
+        if (!STALE_REVIEW_TYPES.has(current.type)) continue;
+        if ((current.accessCount ?? 0) > 0 || Boolean(current.lastAccessedAt)) {
+          continue;
+        }
+        const refMs = Date.parse(current.updatedAt || current.createdAt);
+        if (Number.isFinite(refMs) && nowMs - refMs >= STALE_REVIEW_MS) {
+          staleCandidates.push({
+            kind: 'needs_review',
+            memoryIds: [current.id],
+            titles: [current.title],
+            scope: current.scope,
+            reason: 'stale-zero-hit-90d',
+          });
+        }
+      }
+
+      const needsReviewCandidates: DreamSemanticCandidate[] = [];
+      for (const entry of batch) {
+        if (entry.needsReview === true && !archivedExpiredIds.has(entry.id)) {
+          needsReviewCandidates.push({
+            kind: 'needs_review',
+            memoryIds: [entry.id],
+            titles: [entry.title],
+            scope: entry.scope,
+            reason:
+              entry.reviewReason?.trim() || `Flagged for review: "${entry.title}"`,
+          });
+        }
+      }
+
+      const semanticQueue: DreamSemanticCandidate[] = [];
+      const seenSemanticKeys = new Set<string>();
+      const overflowCandidates: DreamSemanticCandidate[] = [];
+      const takeWithQuota = (
+        list: DreamSemanticCandidate[],
+        quota: number
+      ) => {
+        let taken = 0;
+        for (const cand of list) {
+          if (cand.memoryIds.length === 0) continue;
+          const key = `${cand.kind}::${[...cand.memoryIds].sort().join(',')}`;
+          if (seenSemanticKeys.has(key)) continue;
+          if (taken < quota && semanticQueue.length < 50) {
+            seenSemanticKeys.add(key);
+            semanticQueue.push(cand);
+            taken += 1;
+          } else {
+            overflowCandidates.push(cand);
+          }
+        }
+      };
+
+      takeWithQuota(conflictCandidates, 15);
+      takeWithQuota(duplicateCandidates, 15);
+      takeWithQuota(scopeCandidates, 10);
+      takeWithQuota(staleCandidates, 5);
+      takeWithQuota(needsReviewCandidates, 10);
+      for (const cand of overflowCandidates) {
+        if (semanticQueue.length >= 50) break;
+        const key = `${cand.kind}::${[...cand.memoryIds].sort().join(',')}`;
+        if (seenSemanticKeys.has(key)) continue;
+        seenSemanticKeys.add(key);
+        semanticQueue.push(cand);
       }
 
       // Phase 4 (Prune & Index + Karpathy Wiki Compilation)

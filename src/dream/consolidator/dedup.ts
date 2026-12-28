@@ -234,23 +234,36 @@ export function chooseCanonicalPair(
 /** Detect near-duplicates, conflicts, and medium-similarity semantic queue pairs across active memories. */
 export async function gatherPairSignals(
   entries: MemoryEntry[],
-  similarityFinder?: SimilarityFinder
+  similarityFinder?: SimilarityFinder,
+  allActiveEntries?: MemoryEntry[]
 ): Promise<{
   duplicates: DuplicateCandidate[];
   conflicts: ConflictCandidate[];
   mediumSimilarityPairs: DuplicateCandidate[];
 }> {
-  if (entries.length < 2) {
+  if (entries.length === 0) {
     return { duplicates: [], conflicts: [], mediumSimilarityPairs: [] };
   }
 
-  const byId = new Map<string, MemoryEntry>(entries.map((e) => [e.id, e]));
+  const allById = new Map<string, MemoryEntry>();
+  if (allActiveEntries) {
+    for (const entry of allActiveEntries) {
+      allById.set(entry.id, entry);
+    }
+  }
+  for (const entry of entries) {
+    allById.set(entry.id, entry);
+  }
+  if (allById.size < 2) {
+    return { duplicates: [], conflicts: [], mediumSimilarityPairs: [] };
+  }
+
   const titleTokensMap = new Map<string, Set<string>>();
   const bodyTokensMap = new Map<string, Set<string>>();
   const contentTokensMap = new Map<string, Set<string>>();
   const normTitleMap = new Map<string, string>();
 
-  for (const entry of entries) {
+  for (const entry of allById.values()) {
     titleTokensMap.set(entry.id, tokenizeForSimilarity(entry.title));
     bodyTokensMap.set(entry.id, tokenizeForSimilarity(entry.content));
     contentTokensMap.set(
@@ -260,7 +273,8 @@ export async function gatherPairSignals(
     normTitleMap.set(entry.id, normalizeTitleKey(entry.title));
   }
 
-  // Collect candidate pairs using either injected similarityFinder (bounded) or pairwise lexical check
+  // Initiate similarityFinder calls only from `entries` (the batch) to bound cost,
+  // while indexing matches against `allById` so cross-batch matches are preserved.
   const externalScores = new Map<string, { score: number; reason?: string }>();
   if (similarityFinder && entries.length <= 400) {
     for (const entry of entries) {
@@ -275,7 +289,7 @@ export async function gatherPairSignals(
           6
         );
         for (const match of matches) {
-          if (match.entry.id === entry.id || !byId.has(match.entry.id)) {
+          if (match.entry.id === entry.id || !allById.has(match.entry.id)) {
             continue;
           }
           const key = pairKey(entry.id, match.entry.id);
@@ -439,12 +453,12 @@ export async function gatherPairSignals(
     }
   }
 
-  // Any cross-scope pairs surfaced by injected similarityFinder
+  // Any cross-scope or cross-batch pairs surfaced by injected similarityFinder
   for (const key of externalScores.keys()) {
     if (evaluatedPairs.has(key)) continue;
     const [idA, idB] = key.split('::');
-    const a = byId.get(idA);
-    const b = byId.get(idB);
+    const a = allById.get(idA);
+    const b = allById.get(idB);
     if (a && b) {
       evaluatePair(a, b);
     }

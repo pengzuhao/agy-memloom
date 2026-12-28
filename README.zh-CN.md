@@ -11,7 +11,7 @@
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%20%2B%20App-0EA5E9.svg?style=flat-square)](docs/architecture.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 
-[系统架构](./docs/architecture.md) · [Antigravity / Cursor / Claude Code 配置](./plugins/antigravity/README.md) · [参与贡献](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
+[系统架构](./docs/architecture.md) · [8 条自治治理宪法](./docs/governance-constitution.md) · [Antigravity / Cursor / Claude Code 配置](./plugins/antigravity/README.md) · [参与贡献](./CONTRIBUTING.md) · [安全策略](./SECURITY.md)
 
 ---
 
@@ -182,6 +182,7 @@ npm run install:agy-plugin -- --init-vault
 ## 文档、贡献与安全
 
 - 系统架构与存储不变量：[`docs/architecture.md`](./docs/architecture.md)
+- 8 条自治治理宪法：[`docs/governance-constitution.md`](./docs/governance-constitution.md)
 - 贡献指南与测试命令：[`CONTRIBUTING.md`](./CONTRIBUTING.md)
 - 隐私威胁模型与漏洞上报：[`SECURITY.md`](./SECURITY.md)
 - 本项目基于 [MIT License](./LICENSE) 开源。

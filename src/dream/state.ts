@@ -1244,6 +1244,8 @@ export interface Stage2AgentGateResult {
   elapsedAgentHours: number | null;
   runsInLast7Days: number;
   semanticQueueCount: number;
+  inboxCount: number;
+  pendingSemanticOrInbox: number;
   inBackoff: boolean;
 }
 
@@ -1252,6 +1254,8 @@ export interface TwoStageDreamGateInput {
   autoDreamConfig?: Partial<AutoDreamConfig> | Record<string, unknown>;
   force?: boolean;
   zeroTokenMode?: boolean;
+  /** Optional pending inbox count combined with `semanticQueueCount` for Stage 2 triggering. */
+  inboxCount?: number;
   /** When true (e.g. background hook spawn), initial run requires `newInbox + changes >= minNewOrDirtyItems`. */
   requireItemsOnInitialRun?: boolean;
   /** Pre-computed vault activity counts (skips `observeVaultActivity` when provided). */
@@ -1546,6 +1550,7 @@ export function evaluateStage2AgentGate(
   options?: {
     force?: boolean;
     zeroTokenMode?: boolean;
+    inboxCount?: number;
     now?: Date;
   }
 ): Stage2AgentGateResult {
@@ -1575,6 +1580,8 @@ export function evaluateStage2AgentGate(
     queueLen,
     toNonNegativeInt(safeState.lastSemanticQueueCount, 0)
   );
+  const inboxCount = toNonNegativeInt(options?.inboxCount, 0);
+  const pendingSemanticOrInbox = semanticQueueCount + inboxCount;
   const backoffMs =
     typeof safeState.agentBackoffUntil === 'string'
       ? Date.parse(safeState.agentBackoffUntil)
@@ -1607,12 +1614,18 @@ export function evaluateStage2AgentGate(
   } else if (hasLastAgent && elapsedAgentHours < cfg.agent.minCooldownHours) {
     due = false;
     reason = `cooldown: elapsed ${elapsedAgentHours.toFixed(1)}h < ${cfg.agent.minCooldownHours}h`;
-  } else if (semanticQueueCount < cfg.agent.minSemanticItems) {
+  } else if (pendingSemanticOrInbox < cfg.agent.minSemanticItems) {
     due = false;
-    reason = `insufficient-semantic-queue: ${semanticQueueCount}/${cfg.agent.minSemanticItems} candidate(s)`;
+    reason =
+      inboxCount > 0
+        ? `insufficient-semantic-queue: ${pendingSemanticOrInbox}/${cfg.agent.minSemanticItems} candidate(s) (semantic=${semanticQueueCount}, inbox=${inboxCount})`
+        : `insufficient-semantic-queue: ${semanticQueueCount}/${cfg.agent.minSemanticItems} candidate(s)`;
   } else {
     due = true;
-    reason = `due: ${semanticQueueCount} >= ${cfg.agent.minSemanticItems} semantic candidates ready`;
+    reason =
+      inboxCount > 0
+        ? `due: ${pendingSemanticOrInbox} >= ${cfg.agent.minSemanticItems} pending items ready (semantic=${semanticQueueCount}, inbox=${inboxCount})`
+        : `due: ${semanticQueueCount} >= ${cfg.agent.minSemanticItems} semantic candidates ready`;
   }
 
   return {
@@ -1624,6 +1637,8 @@ export function evaluateStage2AgentGate(
       : null,
     runsInLast7Days,
     semanticQueueCount,
+    inboxCount,
+    pendingSemanticOrInbox,
     inBackoff,
   };
 }
@@ -1650,6 +1665,13 @@ export function evaluateTwoStageDreamGate(
     now,
   });
 
+  const inboxCount = toNonNegativeInt(input.inboxCount, 0);
+  const semanticQueueCount = Math.max(
+    Array.isArray(input.state?.lastSemanticQueue)
+      ? input.state.lastSemanticQueue.length
+      : 0,
+    toNonNegativeInt(input.state?.lastSemanticQueueCount, 0)
+  );
   const stage2: Stage2AgentGateResult =
     input.shortCircuitStage2WhenStage1Due && stage1.due
       ? {
@@ -1658,17 +1680,15 @@ export function evaluateTwoStageDreamGate(
           zeroTokenMode,
           elapsedAgentHours: null,
           runsInLast7Days: countRunsInLast7Days(input.state?.agentRunTimestamps, now),
-          semanticQueueCount: Math.max(
-            Array.isArray(input.state?.lastSemanticQueue)
-              ? input.state.lastSemanticQueue.length
-              : 0,
-            toNonNegativeInt(input.state?.lastSemanticQueueCount, 0)
-          ),
+          semanticQueueCount,
+          inboxCount,
+          pendingSemanticOrInbox: semanticQueueCount + inboxCount,
           inBackoff: false,
         }
       : evaluateStage2AgentGate(input.state, config, {
           force: input.force,
           zeroTokenMode,
+          inboxCount,
           now,
         });
 

@@ -1,11 +1,13 @@
 import path from 'node:path';
 import YAML from 'yaml';
 import {
+  MEMORY_REVIEW_KINDS,
   MEMORY_STATUSES,
   MEMORY_TRUST_LEVELS,
   MEMORY_TYPES,
   type MemoryEntry,
   type MemoryFrontmatter,
+  type MemoryReviewKind,
   type MemorySource,
   type MemoryStatus,
   type MemoryTrustLevel,
@@ -17,6 +19,7 @@ import { assertValidMemoryId, slugify } from './paths.js';
 const TYPE_SET = new Set<string>(MEMORY_TYPES);
 const STATUS_SET = new Set<string>(MEMORY_STATUSES);
 const TRUST_LEVEL_SET = new Set<string>(MEMORY_TRUST_LEVELS);
+const REVIEW_KIND_SET = new Set<string>(MEMORY_REVIEW_KINDS);
 
 export interface FrontmatterValidationResult {
   valid: boolean;
@@ -296,6 +299,55 @@ export function validateMemoryFrontmatter(
     }
   }
 
+  // Optional reviewKind
+  if (
+    data.reviewKind !== undefined &&
+    (typeof data.reviewKind !== 'string' ||
+      !REVIEW_KIND_SET.has(data.reviewKind.trim()))
+  ) {
+    errors.push(
+      `Field "reviewKind" must be one of: ${MEMORY_REVIEW_KINDS.join(', ')}.`
+    );
+  }
+
+  // Optional resolvedConflictWith
+  if (data.resolvedConflictWith !== undefined) {
+    if (!Array.isArray(data.resolvedConflictWith)) {
+      errors.push(
+        'Field "resolvedConflictWith" must be an array of valid memory IDs when present.'
+      );
+    } else {
+      for (const item of data.resolvedConflictWith as unknown[]) {
+        if (
+          typeof item !== 'string' ||
+          !item.trim() ||
+          item.includes('\n') ||
+          item.includes('\r')
+        ) {
+          errors.push(
+            'Field "resolvedConflictWith" must be an array of non-empty single-line memory IDs when present.'
+          );
+          break;
+        }
+        const refId = item.trim();
+        try {
+          assertValidMemoryId(refId);
+        } catch (err: unknown) {
+          errors.push(
+            `Field "resolvedConflictWith": ${err instanceof Error ? err.message : String(err)}`
+          );
+          break;
+        }
+        if (selfId && refId === selfId) {
+          errors.push(
+            `Field "resolvedConflictWith" cannot reference its own ID "${selfId}".`
+          );
+          break;
+        }
+      }
+    }
+  }
+
   // Optional source object
   if (data.source !== undefined) {
     if (
@@ -334,6 +386,32 @@ export function normalizeTags(tags?: string[]): string[] {
     if (typeof raw !== 'string') continue;
     const cleaned = raw.trim().toLowerCase();
     if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      result.push(cleaned);
+    }
+  }
+  return result;
+}
+
+/** Normalize, deduplicate, and keep valid non-empty single-line memory IDs for `resolvedConflictWith`. */
+export function normalizeResolvedConflictWith(
+  raw: unknown,
+  selfId?: string
+): string[] {
+  const items = parseStringListField(raw);
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const normalizedSelf = selfId?.trim();
+  for (const item of items) {
+    const cleaned = item.trim();
+    if (!cleaned || cleaned.includes('\n') || cleaned.includes('\r')) continue;
+    if (normalizedSelf && cleaned === normalizedSelf) continue;
+    try {
+      assertValidMemoryId(cleaned);
+    } catch {
+      continue;
+    }
+    if (!seen.has(cleaned)) {
       seen.add(cleaned);
       result.push(cleaned);
     }
@@ -429,8 +507,18 @@ export function serializeMemoryMarkdown(entry: MemoryEntry): string {
   if (entry.needsReview === true) {
     frontmatter.needsReview = true;
   }
+  if (entry.reviewKind && REVIEW_KIND_SET.has(entry.reviewKind)) {
+    frontmatter.reviewKind = entry.reviewKind;
+  }
   if (entry.reviewReason && entry.reviewReason.trim()) {
     frontmatter.reviewReason = entry.reviewReason.trim();
+  }
+  const resolvedConflictWith = normalizeResolvedConflictWith(
+    entry.resolvedConflictWith,
+    entry.id
+  );
+  if (resolvedConflictWith.length > 0) {
+    frontmatter.resolvedConflictWith = resolvedConflictWith;
   }
 
   if (entry.summary !== undefined && entry.summary.trim() !== '') {
@@ -617,11 +705,24 @@ export function parseMemoryMarkdown(
     : [];
   const expiresAt = parseTimestampField(frontmatterData.expiresAt);
   const needsReview = frontmatterData.needsReview === true;
+  const rawReviewKind =
+    typeof frontmatterData.reviewKind === 'string'
+      ? frontmatterData.reviewKind.trim()
+      : '';
+  const reviewKind: MemoryReviewKind | undefined = REVIEW_KIND_SET.has(
+    rawReviewKind
+  )
+    ? (rawReviewKind as MemoryReviewKind)
+    : undefined;
   const reviewReason =
     typeof frontmatterData.reviewReason === 'string' &&
     frontmatterData.reviewReason.trim()
       ? frontmatterData.reviewReason.trim()
       : undefined;
+  const resolvedConflictWith = normalizeResolvedConflictWith(
+    frontmatterData.resolvedConflictWith,
+    id
+  );
 
   const confidence = clampConfidence(frontmatterData.confidence, 1);
 
@@ -706,8 +807,14 @@ export function parseMemoryMarkdown(
   if (needsReview) {
     entry.needsReview = true;
   }
+  if (reviewKind) {
+    entry.reviewKind = reviewKind;
+  }
   if (reviewReason) {
     entry.reviewReason = reviewReason;
+  }
+  if (resolvedConflictWith.length > 0) {
+    entry.resolvedConflictWith = resolvedConflictWith;
   }
 
   if (validTo) {

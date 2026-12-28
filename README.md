@@ -11,7 +11,7 @@ English | [简体中文](./README.zh-CN.md)
 [![MCP Compatible](https://img.shields.io/badge/MCP-Stdio%20%2B%20App-0EA5E9.svg?style=flat-square)](docs/architecture.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 
-[Architecture](./docs/architecture.md) · [Antigravity / Cursor / Claude Code Setup](./plugins/antigravity/README.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
+[Architecture](./docs/architecture.md) · [Governance Constitution](./docs/governance-constitution.md) · [Antigravity / Cursor / Claude Code Setup](./plugins/antigravity/README.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
 
 ---
 
@@ -266,6 +266,7 @@ Register it on `engine.connectors.register(new ReadwiseConnector())` and run `en
 ## Documentation, Contributing & Security
 
 - Architecture & data invariants: [`docs/architecture.md`](./docs/architecture.md)
+- 8-Rule Autonomous Governance Constitution (ZH): [`docs/governance-constitution.md`](./docs/governance-constitution.md)
 - Contributing guidelines & test commands: [`CONTRIBUTING.md`](./CONTRIBUTING.md)
 - Privacy threat model & vulnerability reporting: [`SECURITY.md`](./SECURITY.md)
 - Licensed under the [MIT License](./LICENSE).

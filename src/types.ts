@@ -72,6 +72,15 @@ export type MemoryTrustLevel = (typeof MEMORY_TRUST_LEVELS)[number];
 /** Convenience alias for `MemoryTrustLevel`. */
 export type TrustLevel = MemoryTrustLevel;
 
+export const MEMORY_REVIEW_KINDS = [
+  'conflict',
+  'hygiene',
+  'scope',
+  'general',
+] as const;
+
+export type MemoryReviewKind = (typeof MEMORY_REVIEW_KINDS)[number];
+
 export const UI_LANGUAGES = ['zh', 'en'] as const;
 
 export type UiLanguage = (typeof UI_LANGUAGES)[number];
@@ -114,8 +123,12 @@ export interface MemoryEntry {
   expiresAt?: string;
   /** Flagged when a recalled memory was corrected by the user; prioritized in next Dream consolidation. */
   needsReview?: boolean;
+  /** Structured category separating true conflicts from hygiene/scope/general review items. */
+  reviewKind?: MemoryReviewKind;
   /** Concise reason why this memory was flagged for review. */
   reviewReason?: string;
+  /** IDs of other memories explicitly adjudicated to coexist with this entry (suppresses repeat conflict alerts). */
+  resolvedConflictWith?: string[];
   /** Lifecycle status controlling retrieval visibility and review flow. */
   status: MemoryStatus;
   /** Confidence score in [0, 1]. */
@@ -173,7 +186,9 @@ export interface MemoryFrontmatter {
   pinned?: boolean;
   expiresAt?: string;
   needsReview?: boolean;
+  reviewKind?: MemoryReviewKind;
   reviewReason?: string;
+  resolvedConflictWith?: string[];
   status: MemoryStatus;
   confidence: number;
   supersedes?: string;
@@ -224,8 +239,12 @@ export interface CreateMemoryInput {
   verified?: boolean;
   /** Flag memory as needing review in the next Dream consolidation. */
   needsReview?: boolean;
+  /** Structured review category (`conflict` | `hygiene` | `scope` | `general`). */
+  reviewKind?: MemoryReviewKind;
   /** Concise reason why this memory needs review. */
   reviewReason?: string;
+  /** IDs of memories adjudicated to coexist with this entry (suppresses repeat conflict alerts). */
+  resolvedConflictWith?: string[];
   /** Defaults to "active". Use "inbox" for staged/unreviewed memories. */
   status?: MemoryStatus;
   /** Defaults to 1.0 (clamped to [0, 1]). */
@@ -276,8 +295,12 @@ export interface UpdateMemoryInput {
   /** Relative TTL in days from now; converted to `expiresAt`. */
   ttlDays?: number;
   needsReview?: boolean;
+  /** Set review kind, or `null` to clear. */
+  reviewKind?: MemoryReviewKind | null;
   /** Set review reason, or `null` to clear. */
   reviewReason?: string | null;
+  /** Set adjudicated coexisting memory IDs (empty array clears). */
+  resolvedConflictWith?: string[];
   status?: MemoryStatus;
   confidence?: number;
   supersedes?: string;

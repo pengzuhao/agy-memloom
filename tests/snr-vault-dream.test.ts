@@ -535,11 +535,13 @@ describe('3. Dream Immutable Barrier, Scope Inference, Round-Robin Cursor & Hygi
       });
     }
 
+    const t1 = new Date(Date.now() + 60_000).toISOString();
+    const t2 = new Date(Date.now() + 3_600_000).toISOString();
     const r1 = await runDream(vault.root, {
       force: true,
       ruleOnly: true,
       maxBatchSize: 2,
-      now: '2026-12-25T10:00:00.000Z',
+      now: t1,
     });
     expect(r1.scannedMemories).toBe(2);
     const s1 = await loadDreamState(vault.root);
@@ -549,7 +551,7 @@ describe('3. Dream Immutable Barrier, Scope Inference, Round-Robin Cursor & Hygi
       force: true,
       ruleOnly: true,
       maxBatchSize: 2,
-      now: '2026-12-25T11:00:00.000Z',
+      now: t2,
     });
     expect(r2.scannedMemories).toBe(2);
     const s2 = await loadDreamState(vault.root);

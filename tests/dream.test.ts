@@ -45,7 +45,20 @@ import {
   validatePostDreamVault,
 } from '../src/dream/index.js';
 import type { MemoryEntry, SimilarityFinder } from '../src/types.js';
-import { Vault, atomicWriteFile, serializeMemoryMarkdown } from '../src/vault/index.js';
+import {
+  Vault,
+  atomicWriteFile,
+  parseMemoryMarkdown,
+  serializeMemoryMarkdown,
+  validateMemoryFrontmatter,
+} from '../src/vault/index.js';
+import { detectConflictReason } from '../src/dream/consolidator/conflict.js';
+import { gatherPairSignals } from '../src/dream/consolidator/dedup.js';
+import {
+  evaluateStage2AgentGate,
+  evaluateTwoStageDreamGate,
+  normalizeAutoDreamGateConfig,
+} from '../src/dream/state.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2513,5 +2526,402 @@ describe('Two-Stage 0-Token/Agent Funnel, Circuit Breakers & Unified Hook Switch
     expect(injectedMsg).toContain('&lt;/memloom-l1-catalog>');
     expect(injectedMsg).toContain('&lt;system_message>');
     expect(injectedMsg).toContain('&lt;/system_message>');
+  });
+});
+
+describe('Governance Constitution Engine (8-Rule Enforcement)', () => {
+  it('round-trips, normalizes, validates, updates, and clears reviewKind & resolvedConflictWith', async () => {
+    const vault = await createTempVault();
+
+    const created = await vault.create({
+      title: 'Blue-green deployment rule',
+      content: 'Use blue-green cutover for payment API releases.',
+      type: 'rule',
+      scope: 'project:payments',
+      needsReview: true,
+      reviewKind: 'conflict',
+      reviewReason: 'conflict-with:rule-canary',
+      resolvedConflictWith: ['rule-canary', 'rule-canary', '  rule-other  ', ''],
+    });
+
+    expect(created.reviewKind).toBe('conflict');
+    expect(created.resolvedConflictWith).toEqual(['rule-canary', 'rule-other']);
+
+    const raw = await fs.readFile(path.join(vault.root, created.filePath), 'utf8');
+    expect(validateMemoryFrontmatter(raw).valid).toBe(true);
+    const parsed = parseMemoryMarkdown(raw, created.filePath);
+    expect(parsed.reviewKind).toBe('conflict');
+    expect(parsed.resolvedConflictWith).toEqual(['rule-canary', 'rule-other']);
+
+    // Rejects invalid reviewKind and self-referencing resolvedConflictWith
+    expect(
+      validateMemoryFrontmatter({
+        ...parsed,
+        reviewKind: 'invalid' as unknown as MemoryEntry['reviewKind'],
+      }).valid
+    ).toBe(false);
+    expect(
+      validateMemoryFrontmatter({
+        ...parsed,
+        resolvedConflictWith: [parsed.id],
+      }).valid
+    ).toBe(false);
+
+    // Clearing needsReview clears reviewKind; empty resolvedConflictWith removes field
+    const cleared = await vault.update(created.id, {
+      needsReview: false,
+      resolvedConflictWith: [],
+    });
+    expect(cleared.reviewKind).toBeUndefined();
+    expect(cleared.resolvedConflictWith).toBeUndefined();
+
+    // Re-read from disk to confirm cleared fields stay absent
+    const reloaded = await vault.get(created.id);
+    expect(reloaded?.reviewKind).toBeUndefined();
+    expect(reloaded?.resolvedConflictWith).toBeUndefined();
+  });
+
+  it('suppresses conflict re-flagging via resolvedConflictWith and tags conflict/hygiene reviewKind in Dream', async () => {
+    const vault = await createTempVault();
+
+    await seedMemory(vault, {
+      id: 'dec-orm-a',
+      title: 'ORM policy for backend',
+      content: 'Always use Prisma ORM for all backend database queries.',
+      type: 'decision',
+      scope: 'project:backend',
+      createdAt: '2026-11-01T08:00:00.000Z',
+    });
+    await seedMemory(vault, {
+      id: 'dec-orm-b',
+      title: 'ORM policy for backend',
+      content: 'Never use Prisma ORM in backend services; avoid ORMs and write raw SQL.',
+      type: 'decision',
+      scope: 'project:backend',
+      createdAt: '2026-12-20T08:00:00.000Z',
+    });
+    await seedMemory(vault, {
+      id: 'note-hygiene-trunc',
+      title: 'Truncated debug log note',
+      content: 'Captured output had <truncated 128 bytes> during triage.',
+      type: 'note',
+      scope: 'project:backend',
+      createdAt: '2026-12-20T08:00:00.000Z',
+    });
+
+    const first = await runDream(vault.root, {
+      force: true,
+      autoApplyMerges: true,
+      ruleOnly: true,
+      now: '2026-12-23T12:00:00.000Z',
+    });
+    expect(first.conflictsDetected).toBe(1);
+    expect((await vault.get('dec-orm-a'))?.reviewKind).toBe('conflict');
+    expect((await vault.get('note-hygiene-trunc'))?.reviewKind).toBe('hygiene');
+
+    // Adjudicate as legal coexistence -> never re-flagged again
+    await vault.update('dec-orm-a', {
+      needsReview: false,
+      resolvedConflictWith: ['dec-orm-b'],
+    });
+    const second = await runDream(vault.root, {
+      force: true,
+      autoApplyMerges: true,
+      ruleOnly: true,
+      now: '2026-12-24T12:00:00.000Z',
+    });
+    expect(second.conflictsDetected).toBe(0);
+    expect((await vault.get('dec-orm-a'))?.needsReview).toBeUndefined();
+  });
+
+  it('tightens conflict polarity checks to avoid false positives on complementary rules and working vs permanent', () => {
+    const base = {
+      status: 'active' as const,
+      confidence: 0.9,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      trustLevel: 'verified' as const,
+      accessCount: 0,
+      tags: ['engineering'],
+    };
+
+    const compA: MemoryEntry = {
+      ...base,
+      id: 'rule-commits',
+      title: 'Conventional commit prefixes',
+      content: 'Always use feat/fix prefixes for git commit messages.',
+      type: 'rule',
+      scope: 'global',
+      filePath: 'memories/rule-commits.md',
+    };
+    const compB: MemoryEntry = {
+      ...base,
+      id: 'rule-push',
+      title: 'Release branch push guard',
+      content: 'Never force push main branch during release freeze windows.',
+      type: 'rule',
+      scope: 'global',
+      filePath: 'memories/rule-push.md',
+    };
+    expect(detectConflictReason(compA, compB, 0.05, 0.2, 0.1, 0.1, 0.05)).toBeNull();
+
+    // Temporary working memory vs permanent rule never conflicts
+    const workingA: MemoryEntry = {
+      ...base,
+      id: 'work-tmp',
+      title: 'Cache config experiment',
+      content: 'Avoid Redis cluster temporarily while benchmarking local cache.',
+      type: 'working',
+      scope: 'project:api',
+      filePath: 'memories/work-tmp.md',
+    };
+    const rulePerm: MemoryEntry = {
+      ...base,
+      id: 'rule-redis',
+      title: 'Cache config experiment',
+      content: 'Always use Redis cluster for shared session cache.',
+      type: 'rule',
+      scope: 'project:api',
+      filePath: 'memories/rule-redis.md',
+    };
+    expect(detectConflictReason(workingA, rulePerm, 1, 0.5, 0.4, 0.4, 1)).toBeNull();
+
+    // Same scope + shared anchor + opposite polarity DOES conflict
+    const anchorA: MemoryEntry = {
+      ...base,
+      id: 'rule-pg-a',
+      title: 'Postgres pooling',
+      content: 'Always enable pool_mode=transaction in production.',
+      anchors: ['pool_mode=transaction'],
+      type: 'rule',
+      scope: 'project:db',
+      filePath: 'memories/rule-pg-a.md',
+    };
+    const anchorB: MemoryEntry = {
+      ...base,
+      id: 'rule-pg-b',
+      title: 'Database session mode',
+      content: 'Disable pool_mode=transaction when running advisory locks.',
+      anchors: ['POOL_MODE=TRANSACTION'],
+      type: 'rule',
+      scope: 'project:db',
+      filePath: 'memories/rule-pg-b.md',
+    };
+    expect(detectConflictReason(anchorA, anchorB, 0.1, 0.32, 0.25, 0.3, 0.1)).toContain(
+      'Contradictory polarity'
+    );
+  });
+
+  it('matches cross-batch pairs via similarityFinder when allActiveEntries is passed to gatherPairSignals', async () => {
+    const batchEntry: MemoryEntry = {
+      id: 'mem-in-batch',
+      title: 'PgBouncer connection limit policy',
+      content: 'Set default_pool_size to 20 per database role in PgBouncer.',
+      type: 'decision',
+      scope: 'project:backend',
+      tags: ['pgbouncer'],
+      status: 'active',
+      confidence: 0.9,
+      createdAt: '2026-12-20T00:00:00.000Z',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      trustLevel: 'verified',
+      accessCount: 0,
+      filePath: 'memories/mem-in-batch.md',
+    };
+    const outOfBatchEntry: MemoryEntry = {
+      id: 'mem-outside-batch',
+      title: 'PgBouncer connection limit policy',
+      content: 'Set default_pool_size to 20 per database role in PgBouncer config.',
+      type: 'decision',
+      scope: 'project:backend',
+      tags: ['pgbouncer'],
+      status: 'active',
+      confidence: 0.9,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+      trustLevel: 'verified',
+      accessCount: 0,
+      filePath: 'memories/mem-outside-batch.md',
+    };
+
+    const finderCalls: string[] = [];
+    const finder: SimilarityFinder = async (input) => {
+      finderCalls.push(input.title);
+      return [
+        {
+          entry: outOfBatchEntry,
+          similarity: 0.92,
+          reason: 'Vector cross-batch match',
+        },
+      ];
+    };
+
+    // Without allActiveEntries, out-of-batch match is dropped
+    const withoutAll = await gatherPairSignals([batchEntry], finder);
+    expect(withoutAll.duplicates).toHaveLength(0);
+
+    // With allActiveEntries, similarityFinder still runs only for batch entries
+    // AND evaluates cross-batch matches cleanly
+    finderCalls.length = 0;
+    const withAll = await gatherPairSignals([batchEntry], finder, [
+      batchEntry,
+      outOfBatchEntry,
+    ]);
+    expect(finderCalls).toHaveLength(1);
+    expect(withAll.duplicates).toHaveLength(1);
+    expect(
+      [withAll.duplicates[0]!.target.id, withAll.duplicates[0]!.duplicate.id].sort()
+    ).toEqual(['mem-in-batch', 'mem-outside-batch']);
+  });
+
+  it('balances semanticQueue quotas so needs_review floods cannot starve conflicts, duplicates, scope_review, or stale-zero-hit-90d', async () => {
+    const vault = await createTempVault();
+
+    // 55 needs_review notes (exceeds 50-slot cap; would completely starve other kinds without balanced quotas)
+    await Promise.all(
+      Array.from({ length: 55 }, (_, i) =>
+        seedMemory(vault, {
+          id: `nr-${String(i).padStart(2, '0')}`,
+          title: `Unrelated review item ${i}`,
+          content: `Review body token-${i}-unique alpha-${i * 7}.`,
+          type: 'note',
+          scope: 'global',
+          needsReview: true,
+          reviewReason: `manual-flag-${i}`,
+          createdAt: '2026-12-20T00:00:00.000Z',
+        })
+      )
+    );
+
+    // 1 conflict pair
+    await seedMemory(vault, {
+      id: 'cf-old',
+      title: 'Retry backoff policy',
+      content: 'Always use exponential retry backoff for gateway calls.',
+      type: 'decision',
+      scope: 'project:gw',
+      createdAt: '2026-12-10T00:00:00.000Z',
+    });
+    await seedMemory(vault, {
+      id: 'cf-new',
+      title: 'Retry backoff policy',
+      content: 'Never use exponential retry backoff on idempotent health checks.',
+      type: 'decision',
+      scope: 'project:gw',
+      createdAt: '2026-12-21T00:00:00.000Z',
+    });
+
+    // 1 duplicate pair
+    await seedMemory(vault, {
+      id: 'dup-1',
+      title: 'Helm chart lint workflow',
+      content: 'Run helm lint before pushing chart tarballs to registry.',
+      type: 'note',
+      scope: 'project:ops',
+      createdAt: '2026-12-18T00:00:00.000Z',
+    });
+    await seedMemory(vault, {
+      id: 'dup-2',
+      title: 'Helm chart lint workflow',
+      content: 'Run helm lint before pushing chart tarballs to registry.',
+      type: 'note',
+      scope: 'project:ops',
+      createdAt: '2026-12-19T00:00:00.000Z',
+    });
+
+    // 1 scope_review candidate (rule in project scope without concrete repo ref)
+    await seedMemory(vault, {
+      id: 'sr-1',
+      title: 'Prefer strict TypeScript checks',
+      content: 'Enable strict mode in tsconfig across services.',
+      type: 'rule',
+      scope: 'project:alpha',
+      createdAt: '2026-12-15T00:00:00.000Z',
+    });
+
+    // 1 stale 90-day zero-hit fact
+    await seedMemory(vault, {
+      id: 'stale-fact-1',
+      title: 'Legacy metrics scrape port',
+      content: 'Legacy exporter listens on port 9188 in staging.',
+      type: 'fact',
+      scope: 'project:metrics',
+      accessCount: 0,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    });
+
+    const report = await runDream(vault.root, {
+      force: true,
+      ruleOnly: true,
+      maxBatchSize: 70,
+      now: '2026-12-23T12:00:00.000Z',
+    });
+
+    const queue = report.semanticQueue ?? [];
+    expect(queue.length).toBe(50);
+    expect(queue.some((c) => c.kind === 'semantic_conflict')).toBe(true);
+    expect(queue.some((c) => c.kind === 'semantic_duplicate')).toBe(true);
+    expect(queue.some((c) => c.kind === 'scope_review' && c.memoryIds.includes('sr-1'))).toBe(true);
+    expect(
+      queue.some(
+        (c) =>
+          c.kind === 'needs_review' &&
+          c.reason === 'stale-zero-hit-90d' &&
+          c.memoryIds.includes('stale-fact-1')
+      )
+    ).toBe(true);
+  });
+
+  it('triggers Stage 2 gate when semanticQueueCount + inboxCount >= minSemanticItems', () => {
+    const cfg = normalizeAutoDreamGateConfig({
+      enabled: true,
+      agent: {
+        enabled: true,
+        minSemanticItems: 5,
+        minCooldownHours: 24,
+        maxRunsPerWeek: 3,
+      },
+    });
+    const baseState = {
+      lastSemanticQueueCount: 2,
+      agentRunTimestamps: [],
+    };
+    const now = new Date('2026-12-25T00:00:00.000Z');
+
+    // Backward compatible when inboxCount omitted
+    const withoutInbox = evaluateStage2AgentGate(baseState, cfg, {
+      zeroTokenMode: false,
+      now,
+    });
+    expect(withoutInbox.due).toBe(false);
+    expect(withoutInbox.inboxCount).toBe(0);
+    expect(withoutInbox.pendingSemanticOrInbox).toBe(2);
+
+    // Combined 2 + 3 = 5 >= minSemanticItems -> triggers Stage 2
+    const withInbox = evaluateStage2AgentGate(baseState, cfg, {
+      zeroTokenMode: false,
+      inboxCount: 3,
+      now,
+    });
+    expect(withInbox.due).toBe(true);
+    expect(withInbox.inboxCount).toBe(3);
+    expect(withInbox.pendingSemanticOrInbox).toBe(5);
+    expect(withInbox.reason).toContain('inbox=3');
+
+    // Also wired through evaluateTwoStageDreamGate
+    const combined = evaluateTwoStageDreamGate({
+      state: baseState,
+      autoDreamConfig: {
+        enabled: true,
+        agent: { enabled: true, minSemanticItems: 5 },
+      },
+      zeroTokenMode: false,
+      inboxCount: 4,
+      now,
+    });
+    expect(combined.stage2.due).toBe(true);
+    expect(combined.stage2.inboxCount).toBe(4);
+    expect(combined.stage2.pendingSemanticOrInbox).toBe(6);
   });
 });
