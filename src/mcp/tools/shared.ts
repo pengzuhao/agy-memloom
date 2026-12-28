@@ -62,12 +62,12 @@ export const OPEN_MEMLOOM_META = {
     entrypoints: [
       {
         type: 'aux_pane',
-        title: 'MemLoom',
+        title: 'AGY MemLoom',
         hideFloatingComposer: true,
       },
       {
         type: 'global',
-        title: 'MemLoom',
+        title: 'AGY MemLoom',
       },
     ],
   },

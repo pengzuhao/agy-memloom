@@ -1,6 +1,6 @@
 {
   "name": "memloom",
-  "displayName": "MemLoom",
+  "displayName": "AGY MemLoom",
   "version": "0.8.0",
   "description": "Local-first Markdown personal knowledge base & AI Agent memory engine with a built-in Antigravity Sidebar & Side Pane UI panel, hybrid search, AutoDream consolidation, Wiki compilation, and MINJA-safe recall.",
   "logo": "assets/logo.svg",

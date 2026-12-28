@@ -263,8 +263,8 @@ describe('MCP Server v2.1 tools and resources', () => {
       expect(openTool).toBeDefined();
       expect((openTool?._meta as any)?.ui?.resourceUri).toBe(MEMLOOM_APP_RESOURCE_URI);
       expect((openTool?._meta as any)?.['com.google.antigravity/ui']?.entrypoints).toEqual([
-        { type: 'aux_pane', title: 'MemLoom', hideFloatingComposer: true },
-        { type: 'global', title: 'MemLoom' },
+        { type: 'aux_pane', title: 'AGY MemLoom', hideFloatingComposer: true },
+        { type: 'global', title: 'AGY MemLoom' },
       ]);
 
       const { resources } = await client.listResources();
@@ -346,8 +346,8 @@ describe('MCP Server v2.1 tools and resources', () => {
       const openTool = tools.find((t) => t.name === 'open_memloom');
       expect((openTool?._meta as any)?.ui?.resourceUri).toBe(MEMLOOM_APP_RESOURCE_URI);
       expect((openTool?._meta as any)?.['com.google.antigravity/ui']?.entrypoints).toEqual([
-        { type: 'aux_pane', title: 'MemLoom', hideFloatingComposer: true },
-        { type: 'global', title: 'MemLoom' },
+        { type: 'aux_pane', title: 'AGY MemLoom', hideFloatingComposer: true },
+        { type: 'global', title: 'AGY MemLoom' },
       ]);
 
       const appTools = tools.filter((t) => t.name.startsWith('app_'));

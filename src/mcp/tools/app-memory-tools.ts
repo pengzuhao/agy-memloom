@@ -44,7 +44,7 @@ export function registerAppMemoryTools(
   server.registerTool(
     'open_memloom',
     {
-      title: 'MemLoom',
+      title: 'AGY MemLoom',
       description:
         'Open the interactive MemLoom personal knowledge base panel with interactive Knowledge Graph, search, editing, inbox triage, MEMORY.md & Wiki pages, multi-format import, and semantic embeddings.',
       inputSchema: {
