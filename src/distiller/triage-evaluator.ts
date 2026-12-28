@@ -121,7 +121,7 @@ const CONVERSATIONAL_QUESTION_RE =
   /^(?:帮我看看|请问|能不能帮|可以帮我|怎么|为什么|啥|是不是|能否|can you|could you|please check|how do i|why is|what is|is there)\b/i;
 
 const TRANSIENT_LOG_RE =
-  /(?:\b(?:re-?running|waiting for (?:completion|result|subagent)|npm test|vitest run|make test|make build|tsc --noemit|build succeeded|compiled successfully|tests? passed|queued|in progress|checking files|let me check|let's inspect|i will now|next i will)\b|正在测试|正在运行|已完成测试|测试通过|打包完成|编译成功|实测完成|进度同步|已提交\s*commit|已推送|待进一步确认|稍后汇总)/i;
+  /(?:\b(?:re-?running|waiting for (?:completion|result|subagent)|npm test|vitest run|make test|make build|tsc --noemit|build succeeded|compiled successfully|tests? passed|\d+\/\d+\s+(?:tests?\s+)?passed|queued|in progress|checking files|let me check|let's inspect|i will now|next i will)\b|单元测试.*passed|全部测试通过|仅本地提交.*git\s+push|仓库\s*\/\s*分支|正在测试|正在运行|已完成测试|测试通过|打包完成|编译成功|实测完成|进度同步|已提交\s*commit|已推送|待进一步确认|稍后汇总)/i;
 
 const VAGUE_LOW_DENSITY_RE =
   /^(?:fixed it|done|that worked|looks good|updated the file|changed it|see above|step \d+ done|改好了|搞定了|完成了|已修复|如上|见上面|这个可以了)[.!?。！？\s]*$/i;
@@ -129,7 +129,9 @@ const VAGUE_LOW_DENSITY_RE =
 const LIKELY_STALE_RE =
   /(?:\b(?:wip|work in progress|todo:?|fixme:?|temporary hack|hack for now|temp workaround|draft only|deprecated|obsolete|outdated|superseded|do not rely on)\b|临时方案|临时绕过|暂时先|草稿|已废弃|已过时|待后续重写|先这样)/i;
 
-const TRUNCATED_RE = /(?:<truncated\s+\d+\s+bytes>|\[\.\.\.\s*truncated\s+\d+\s+chars\s*\.\.\.\])/i;
+const TRUNCATED_RE = /(?:<truncated\s+\d+\s+bytes?>|\[\.\.\.\s*truncated)/i;
+
+const RAW_FILE_URI_RE = /\bfile:\/\/\S+/i;
 
 const MARKDOWN_TABLE_RE = /^\s*\|?[\s:-]+\|[\s|:-]*$/m;
 
@@ -301,14 +303,16 @@ export function evaluateInboxItemHeuristic(
     !hasIncidentLesson &&
     !hasUserPref
   ) {
-    discardScore += 62;
-    addDiscard('transient-chatter', 62);
+    discardScore += 72;
+    addDiscard('transient-chatter', 72);
   } else if (MARKDOWN_TABLE_RE.test(contentCore) && meaningfulLen < 120) {
     discardScore += 56;
     addDiscard('transient-chatter', 56);
   }
 
-  // 4. Low density / truncated / vague fragments
+  // 4. Low density / truncated / raw dead file:// links / vague fragments
+  const isTruncated = TRUNCATED_RE.test(combined);
+  const hasRawFileLink = RAW_FILE_URI_RE.test(combined);
   if (meaningfulLen < 18 || VAGUE_LOW_DENSITY_RE.test(cleanTakeaway)) {
     discardScore += 70;
     addDiscard('low-density', 70);
@@ -316,9 +320,13 @@ export function evaluateInboxItemHeuristic(
     discardScore += 52;
     addDiscard('low-density', 52);
   }
-  if (TRUNCATED_RE.test(combined) && meaningfulLen < 90) {
-    discardScore += 48;
-    addDiscard('low-density', 48);
+  if (isTruncated) {
+    discardScore += 72;
+    addDiscard('low-density', 72);
+  }
+  if (hasRawFileLink) {
+    discardScore += 64;
+    addDiscard('low-density', 64);
   }
 
   // 5. Likely stale / WIP / deprecated drafts
@@ -339,8 +347,15 @@ export function evaluateInboxItemHeuristic(
   let finalKeep = clampScore(keepScore);
   let finalDiscard = clampScore(discardScore);
 
-  // Hard guard: strong duplicates (>= 0.72) or detected AI chatter/small-talk must route to discard
-  if (simScore >= 0.72 || chatter.isChatter || discardTagWeights.has('small-talk')) {
+  // Hard guard: strong duplicates (>= 0.72), truncated snippets, detected AI chatter,
+  // small-talk, or raw/dead file:// links without strong durable signals must route to discard
+  if (
+    simScore >= 0.72 ||
+    chatter.isChatter ||
+    isTruncated ||
+    discardTagWeights.has('small-talk') ||
+    (hasRawFileLink && !hasArchDecision && !hasIncidentLesson && !hasUserPref)
+  ) {
     finalDiscard = clampScore(Math.max(finalDiscard, finalKeep + 10, 72));
   }
 

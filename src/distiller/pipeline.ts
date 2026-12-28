@@ -444,9 +444,13 @@ export class IngestPipeline {
       ...(candidate.anchors ?? []),
     ].join('\n');
 
-    const hasInjectionSignal = containsPromptInjectionSignal(textToInspect);
+    const hasInjectionSignal =
+      containsPromptInjectionSignal(textToInspect) ||
+      finalTags.includes('prompt-injection-suspect');
     if (hasInjectionSignal) {
-      finalTags.push('prompt-injection-suspect');
+      if (!finalTags.includes('prompt-injection-suspect')) {
+        finalTags.push('prompt-injection-suspect');
+      }
       needsReview = true;
       reviewReason =
         'Suspected prompt-injection signal detected during ingestion';
@@ -456,19 +460,22 @@ export class IngestPipeline {
       connectorName: candidate.source.connector,
       mode: 'distilled',
       explicitTrustLevel: options.trustLevel,
-      candidateTrustLevel:
-        candidate.verified === true
-          ? 'verified'
-          : candidate.trustLevel,
+      candidateTrustLevel: hasInjectionSignal
+        ? 'untrusted'
+        : candidate.trustLevel,
+      candidateVerified: !hasInjectionSignal && candidate.verified === true,
       textToInspect,
     });
 
+    // Rule ② Trust & anti-poisoning hard block:
+    // `prompt-injection-suspect` or `trustLevel === 'untrusted'` can NEVER enter `active`
+    // via fastPath, autoApprove, verified, or targetStatus overrides.
     let status: Extract<MemoryStatus, 'inbox' | 'active'> = 'inbox';
-    if (hasInjectionSignal) {
+    if (hasInjectionSignal || trustLevel === 'untrusted') {
       status = 'inbox';
     } else if (options.targetStatus) {
       status = options.targetStatus;
-    } else if (!hasConflictHint && trustLevel !== 'untrusted') {
+    } else if (!hasConflictHint) {
       if (candidate.verified === true) {
         status = 'active';
       } else if (
@@ -799,6 +806,7 @@ export function resolveIngestTrustLevel(params: {
   mode: 'distilled' | 'source';
   explicitTrustLevel?: MemoryTrustLevel;
   candidateTrustLevel?: MemoryTrustLevel;
+  candidateVerified?: boolean;
   textToInspect?: string;
 }): MemoryTrustLevel {
   if (
@@ -807,11 +815,14 @@ export function resolveIngestTrustLevel(params: {
   ) {
     return 'untrusted';
   }
+  if (params.candidateTrustLevel === 'untrusted') {
+    return 'untrusted';
+  }
   if (params.explicitTrustLevel) {
     return params.explicitTrustLevel;
   }
   if (params.mode === 'distilled') {
-    return params.candidateTrustLevel ?? 'auto';
+    return params.candidateVerified === true ? 'verified' : 'auto';
   }
   if (
     params.connectorName === 'markdown-dir' ||
