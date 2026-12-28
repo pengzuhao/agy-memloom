@@ -1731,3 +1731,88 @@ export interface VaultConfig {
     port: number;
   };
 }
+
+/* ============================================================================
+ * Vault Scoreboard & Prefetch Telemetry Contracts
+ * ============================================================================ */
+
+export type ScoreboardDimensionKey = 'cleanliness' | 'trust' | 'activity' | 'efficiency';
+export type ScoreboardActionKind =
+  | 'compress_memory_md'
+  | 'flag_stale_90d'
+  | 'bound_waste'
+  | 'enrich_keywords'
+  | 'review_conflicts'
+  | 'reset_circuit';
+
+export interface ScoreboardDimensionScore {
+  key: ScoreboardDimensionKey;
+  score: number;
+  maxScore: number;
+  hint: string;
+}
+
+export interface ScoreboardGoldenEvalSummary {
+  available: boolean;
+  recallAt3?: number;       // 0..100
+  mrr?: number;             // 0..1
+  anchorHit?: number;       // 0..100
+  crossScopeZeroLeak?: number; // 0..100
+  totalCases?: number;
+  ranAt?: string;
+}
+
+export interface ScoreboardPrefetchSummary {
+  windowDays: number;
+  totalRounds: number;
+  skippedRounds: number;
+  abstainRate: number;      // 0..100
+  injectedItems: number;
+  adoptedItems: number;
+  adoptionRate: number;     // 0..100 (strictly session-scoped, <= 100)
+  avgTokensPerInjectedRound: number;
+  correctedCount: number;
+  correctionRate: number;   // 0..100
+}
+
+export interface ScoreboardDeductionItem {
+  id: string;
+  category: ScoreboardDimensionKey;
+  title: string;
+  symptom: string;
+  gain: number;
+  scope: string;
+  actionKind: ScoreboardActionKind;
+  memoryIds?: string[];
+}
+
+export interface ScoreboardMemoryRow {
+  id: string;
+  title: string;
+  scope: string;
+  injected: number;
+  expanded: number;
+  adoptionRate: number;     // 0..100
+  pinned: boolean;
+  needsReview: boolean;
+}
+
+export interface ScoreboardTrendPoint {
+  ranAt: string;
+  label: string;
+  score: number;
+}
+
+export interface VaultScoreboard {
+  computedAt: string;
+  totalScore: number;       // 0..100
+  deltaFromPrevious: number;
+  dimensions: ScoreboardDimensionScore[];
+  trend: ScoreboardTrendPoint[]; // up to 7 points (oldest -> current)
+  goldenEval: ScoreboardGoldenEvalSummary;
+  prefetch: ScoreboardPrefetchSummary;
+  deductions: ScoreboardDeductionItem[];
+  wasteTop: ScoreboardMemoryRow[];
+  aceTop: ScoreboardMemoryRow[];
+  scopes: string[];
+}

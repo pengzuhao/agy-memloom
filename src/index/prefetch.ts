@@ -615,11 +615,34 @@ export async function prefetchMemories(
   const parsedQuery = trimmedQuery ? buildFtsQueries(trimmedQuery) : null;
   const contentUnits = parsedQuery ? extractContentQueryUnits(parsedQuery) : [];
 
+  const recordPrefetchEventSafe = (
+    eventZone: 'hit' | 'grey' | 'abstain',
+    injectedIds: string[],
+    injectedTokens: number,
+    latencyMs: number
+  ): void => {
+    try {
+      store.recordPrefetchEvent({
+        sessionId,
+        zone: eventZone,
+        scope: trimmedScope,
+        injectedIds,
+        injectedTokens,
+        latencyMs,
+        createdAt: nowDate.toISOString(),
+      });
+    } catch {
+      // Telemetry must never break prefetch.
+    }
+  };
+
   // Pre-query conversational skip: < 4 meaningful tokens AND 0 technical anchors/error codes/file paths -> abstain (0 tokens)
   if (
     !trimmedQuery ||
     (requireSignalGate && shouldSkipConversationalQuery(trimmedQuery, contentUnits))
   ) {
+    const latencyMs = roundLatency(performance.now() - startMs);
+    recordPrefetchEventSafe('abstain', [], 0, latencyMs);
     return {
       sessionId,
       injected: [],
@@ -627,7 +650,7 @@ export async function prefetchMemories(
       skippedUntrusted: 0,
       formattedContext: '',
       estimatedTokens: 0,
-      latencyMs: roundLatency(performance.now() - startMs),
+      latencyMs,
       budgetCapTokens,
       degradedCount: 0,
     };
@@ -686,6 +709,8 @@ export async function prefetchMemories(
   }
 
   if (trustedHits.length === 0) {
+    const latencyMs = roundLatency(performance.now() - startMs);
+    recordPrefetchEventSafe('abstain', [], 0, latencyMs);
     return {
       sessionId,
       injected: [],
@@ -693,7 +718,7 @@ export async function prefetchMemories(
       skippedUntrusted,
       formattedContext: '',
       estimatedTokens: 0,
-      latencyMs: roundLatency(performance.now() - startMs),
+      latencyMs,
       budgetCapTokens,
       degradedCount: 0,
     };
@@ -746,6 +771,8 @@ export async function prefetchMemories(
   }
 
   if (zone === 'miss') {
+    const latencyMs = roundLatency(performance.now() - startMs);
+    recordPrefetchEventSafe('abstain', [], 0, latencyMs);
     return {
       sessionId,
       injected: [],
@@ -753,7 +780,7 @@ export async function prefetchMemories(
       skippedUntrusted,
       formattedContext: '',
       estimatedTokens: 0,
-      latencyMs: roundLatency(performance.now() - startMs),
+      latencyMs,
       budgetCapTokens,
       degradedCount: 0,
     };
@@ -919,6 +946,15 @@ export async function prefetchMemories(
 
   const formattedContext = formatPrefetchContext(sessionId, injected);
   const estimatedTokens = estimatePrefetchTokens(formattedContext);
+  const latencyMs = roundLatency(performance.now() - startMs);
+  const finalZone: 'hit' | 'grey' | 'abstain' =
+    injected.length > 0 ? (zone === 'grey' ? 'grey' : 'hit') : 'abstain';
+  recordPrefetchEventSafe(
+    finalZone,
+    injected.map((i) => i.id),
+    estimatedTokens,
+    latencyMs
+  );
 
   return {
     sessionId,
@@ -927,7 +963,7 @@ export async function prefetchMemories(
     skippedUntrusted,
     formattedContext,
     estimatedTokens,
-    latencyMs: roundLatency(performance.now() - startMs),
+    latencyMs,
     budgetCapTokens,
     degradedCount,
   };

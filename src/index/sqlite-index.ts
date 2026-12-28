@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  MEMORY_REVIEW_KINDS,
   MEMORY_TRUST_LEVELS,
   isDecayExempt,
   type IndexStats,
@@ -8,10 +9,12 @@ import {
   type MemoryEntry,
   type MemoryIndexQuery,
   type MemoryMetricsRecord,
+  type MemoryReviewKind,
   type MemorySource,
   type MemoryStatus,
   type MemoryTrustLevel,
   type MemoryType,
+  type ScoreboardPrefetchSummary,
   type VaultFileFingerprint,
   type VaultHealthStats,
 } from '../types.js';
@@ -63,6 +66,38 @@ const CORRUPT_DB_ERROR_RE =
   /file is not a database|database disk image is malformed|malformed|SQLITE_CORRUPT|SQLITE_NOTADB|corrupt|not a database/i;
 
 const VALID_TRUST_LEVELS = new Set<string>(MEMORY_TRUST_LEVELS);
+const VALID_REVIEW_KINDS = new Set<string>(MEMORY_REVIEW_KINDS);
+
+export interface PrefetchEventInput {
+  sessionId: string;
+  zone: 'hit' | 'grey' | 'abstain';
+  scope?: string;
+  injectedIds: string[];
+  injectedTokens: number;
+  latencyMs: number;
+  createdAt?: string;
+}
+
+export interface ScoreboardMemoryMetricRow {
+  id: string;
+  title: string;
+  scope: string;
+  type: MemoryType;
+  status: MemoryStatus;
+  pinned: boolean;
+  needsReview: boolean;
+  reviewKind?: MemoryReviewKind;
+  keywords: string[];
+  createdAt: string;
+  updatedAt: string;
+  lastAccessedAt?: string;
+  accessCount: number;
+  hitCount: number;
+  prefetchCount: number;
+  readCount: number;
+  adoptedCount: number;
+  correctedCount: number;
+}
 
 /** Age threshold (ms) after which an unowned `<dbPath>.lock` directory is treated as orphaned. */
 const STALE_UNOWNED_LOCK_MS = 2_000;
@@ -505,6 +540,7 @@ const MEMORY_META_SELECT_COLS = `
   m.pinned,
   m.expires_at,
   m.needs_review,
+  m.review_kind,
   m.review_reason,
   m.status,
   m.confidence,
@@ -2040,6 +2076,307 @@ export class SqliteIndexStore {
     });
   }
 
+  /**
+   * Persist one evaluated prefetch turn event (`hit`, `grey`, or `abstain`) into
+   * `prefetch_events` and prune rows older than 30 days or exceeding 5000 rows.
+   */
+  recordPrefetchEvent(input: PrefetchEventInput): void {
+    const sid = input.sessionId.trim();
+    if (!sid) return;
+    const cleanIds = Array.from(
+      new Set(input.injectedIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    );
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const nowMs = Number.isFinite(Date.parse(createdAt))
+      ? Date.parse(createdAt)
+      : Date.now();
+    const cutoff30dIso = new Date(nowMs - 30 * 86_400_000).toISOString();
+    const injectedTokens = Math.max(0, Math.round(input.injectedTokens));
+    const latencyMs = Math.max(0, Math.round(input.latencyMs));
+    const scope =
+      typeof input.scope === 'string' && input.scope.trim().length > 0
+        ? input.scope.trim()
+        : null;
+
+    this.withTransaction(() => {
+      const db = this.ensureDb();
+      db.run(
+        `INSERT INTO prefetch_events (
+          created_at, session_id, zone, scope,
+          injected_ids, injected_count, injected_tokens, latency_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          createdAt,
+          sid,
+          input.zone,
+          scope,
+          JSON.stringify(cleanIds),
+          cleanIds.length,
+          injectedTokens,
+          latencyMs,
+        ]
+      );
+
+      db.run('DELETE FROM prefetch_events WHERE created_at < ?', [cutoff30dIso]);
+
+      const countRow = db.get('SELECT COUNT(*) AS cnt FROM prefetch_events');
+      const totalRows = Number(countRow?.cnt ?? 0);
+      if (totalRows > 5_000) {
+        const excess = totalRows - 5_000;
+        db.run(
+          `DELETE FROM prefetch_events
+           WHERE id IN (
+             SELECT id FROM prefetch_events
+             ORDER BY created_at ASC, id ASC
+             LIMIT ?
+           )`,
+          [excess]
+        );
+      }
+    });
+  }
+
+  /**
+   * Credit a session-scoped prefetch adoption when a recently prefetched memory
+   * (within 24h, `expanded_at IS NULL`) is actually expanded via `memory_get`.
+   * Guarantees `adopted_count <= prefetch_count` and never inflates on standalone search/get.
+   */
+  recordPrefetchAdoption(
+    memoryId: string,
+    at?: string,
+    sessionId?: string
+  ): boolean {
+    const mid = memoryId.trim();
+    if (!mid) return false;
+    const ts = at ?? new Date().toISOString();
+    const nowMs = Number.isFinite(Date.parse(ts)) ? Date.parse(ts) : Date.now();
+    const cutoff24hIso = new Date(nowMs - 86_400_000).toISOString();
+    const sid =
+      typeof sessionId === 'string' && sessionId.trim().length > 0
+        ? sessionId.trim()
+        : undefined;
+
+    return this.withTransaction(() => {
+      const db = this.ensureDb();
+      const row = sid
+        ? db.get(
+            `SELECT session_id
+             FROM prefetch_sessions
+             WHERE memory_id = ?
+               AND session_id = ?
+               AND expanded_at IS NULL
+               AND injected_at >= ?
+             ORDER BY injected_at DESC
+             LIMIT 1`,
+            [mid, sid, cutoff24hIso]
+          )
+        : db.get(
+            `SELECT session_id
+             FROM prefetch_sessions
+             WHERE memory_id = ?
+               AND expanded_at IS NULL
+               AND injected_at >= ?
+             ORDER BY injected_at DESC
+             LIMIT 1`,
+            [mid, cutoff24hIso]
+          );
+
+      if (!row || typeof row.session_id !== 'string') {
+        return false;
+      }
+
+      db.run(
+        `UPDATE prefetch_sessions
+         SET expanded_at = ?
+         WHERE session_id = ? AND memory_id = ? AND expanded_at IS NULL`,
+        [ts, row.session_id, mid]
+      );
+
+      db.run(
+        `UPDATE memory_metrics
+         SET adopted_count = MIN(prefetch_count, adopted_count + 1)
+         WHERE memory_id = ? AND prefetch_count > 0`,
+        [mid]
+      );
+
+      return true;
+    });
+  }
+
+  /**
+   * Increment `memory_metrics.corrected_count` by 1 if the memory has ever been prefetched.
+   */
+  recordPrefetchCorrection(memoryId: string): boolean {
+    const mid = memoryId.trim();
+    if (!mid) return false;
+    return this.withTransaction(() => {
+      const db = this.ensureDb();
+      const row = db.get(
+        'SELECT prefetch_count FROM memory_metrics WHERE memory_id = ?',
+        [mid]
+      );
+      if (!row || Number(row.prefetch_count ?? 0) <= 0) {
+        return false;
+      }
+      db.run(
+        `UPDATE memory_metrics
+         SET corrected_count = corrected_count + 1
+         WHERE memory_id = ? AND prefetch_count > 0`,
+        [mid]
+      );
+      return true;
+    });
+  }
+
+  /**
+   * Compute rolling-window prefetch telemetry summary from `prefetch_events` and `memory_metrics`.
+   */
+  getPrefetchTelemetrySummary(
+    windowDays = 30,
+    now?: Date
+  ): ScoreboardPrefetchSummary {
+    const safeWindowDays = Math.max(1, Math.floor(windowDays));
+    const effectiveNowMs = (now ?? new Date()).getTime();
+    const cutoffIso = new Date(
+      effectiveNowMs - safeWindowDays * 86_400_000
+    ).toISOString();
+
+    const db = this.ensureDb();
+    const eventStats = db.get(
+      `SELECT
+        COUNT(*) AS total_rounds,
+        SUM(CASE WHEN zone IN ('abstain', 'miss') THEN 1 ELSE 0 END) AS skipped_rounds,
+        COALESCE(SUM(injected_count), 0) AS injected_items,
+        SUM(CASE WHEN injected_count > 0 THEN 1 ELSE 0 END) AS injected_rounds,
+        COALESCE(SUM(CASE WHEN injected_count > 0 THEN injected_tokens ELSE 0 END), 0) AS injected_tokens_sum
+       FROM prefetch_events
+       WHERE created_at >= ?`,
+      [cutoffIso]
+    );
+
+    const metricTotals = db.get(
+      `SELECT
+        COALESCE(SUM(prefetch_count), 0) AS total_prefetched,
+        COALESCE(SUM(MIN(adopted_count, prefetch_count)), 0) AS total_adopted,
+        COALESCE(SUM(corrected_count), 0) AS total_corrected
+       FROM memory_metrics`
+    );
+
+    const totalRounds = Number(eventStats?.total_rounds ?? 0);
+    const skippedRounds = Number(eventStats?.skipped_rounds ?? 0);
+    const eventInjectedItems = Number(eventStats?.injected_items ?? 0);
+    const injectedRounds = Number(eventStats?.injected_rounds ?? 0);
+    const injectedTokensSum = Number(eventStats?.injected_tokens_sum ?? 0);
+
+    const totalPrefetched = Number(metricTotals?.total_prefetched ?? 0);
+    const totalAdopted = Math.min(
+      totalPrefetched,
+      Number(metricTotals?.total_adopted ?? 0)
+    );
+    const totalCorrected = Number(metricTotals?.total_corrected ?? 0);
+
+    const injectedItems =
+      eventInjectedItems > 0 ? eventInjectedItems : totalPrefetched;
+    const adoptionDenom = totalPrefetched > 0 ? totalPrefetched : injectedItems;
+    const adoptedItems = Math.min(injectedItems, totalAdopted);
+
+    const round1 = (n: number): number => Math.round(n * 10) / 10;
+    const abstainRate =
+      totalRounds > 0 ? Math.min(100, round1((skippedRounds / totalRounds) * 100)) : 0;
+    const adoptionRate =
+      adoptionDenom > 0
+        ? Math.min(100, round1((Math.min(totalAdopted, adoptionDenom) / adoptionDenom) * 100))
+        : 0;
+    const correctionRate =
+      adoptionDenom > 0
+        ? Math.min(100, round1((Math.min(totalCorrected, adoptionDenom) / adoptionDenom) * 100))
+        : 0;
+    const avgTokensPerInjectedRound =
+      injectedRounds > 0 ? Math.round(injectedTokensSum / injectedRounds) : 0;
+
+    return {
+      windowDays: safeWindowDays,
+      totalRounds,
+      skippedRounds,
+      abstainRate,
+      injectedItems,
+      adoptedItems,
+      adoptionRate,
+      avgTokensPerInjectedRound,
+      correctedCount: totalCorrected,
+      correctionRate,
+    };
+  }
+
+  /**
+   * Return per-memory rows joined with `memory_metrics` for VaultScoreboard computation.
+   */
+  getScoreboardMemoryMetrics(): ScoreboardMemoryMetricRow[] {
+    const db = this.ensureDb();
+    const rows = db.all(
+      `SELECT
+        m.id,
+        m.title,
+        m.scope,
+        m.type,
+        m.status,
+        m.pinned,
+        m.needs_review,
+        m.review_kind,
+        m.keywords_json,
+        m.created_at,
+        m.updated_at,
+        m.last_accessed_at,
+        m.access_count,
+        COALESCE(mm.hit_count, 0) AS hit_count,
+        COALESCE(mm.prefetch_count, 0) AS prefetch_count,
+        COALESCE(mm.read_count, 0) AS read_count,
+        COALESCE(mm.adopted_count, 0) AS adopted_count,
+        COALESCE(mm.corrected_count, 0) AS corrected_count
+       FROM memories m
+       LEFT JOIN memory_metrics mm ON mm.memory_id = m.id`
+    );
+
+    return rows.map((row) => {
+      const prefetchCount = Number(row.prefetch_count ?? 0);
+      const adoptedCount = Math.min(
+        prefetchCount,
+        Number(row.adopted_count ?? 0)
+      );
+      const rawReviewKind =
+        typeof row.review_kind === 'string' ? row.review_kind.trim() : '';
+      const reviewKind = VALID_REVIEW_KINDS.has(rawReviewKind)
+        ? (rawReviewKind as MemoryReviewKind)
+        : undefined;
+      const out: ScoreboardMemoryMetricRow = {
+        id: String(row.id),
+        title: String(row.title),
+        scope: String(row.scope),
+        type: String(row.type) as MemoryType,
+        status: String(row.status) as MemoryStatus,
+        pinned: Number(row.pinned ?? 0) === 1,
+        needsReview: Number(row.needs_review ?? 0) === 1,
+        keywords: parseStringArrayJson(row.keywords_json),
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+        accessCount: Number(row.access_count ?? 0),
+        hitCount: Number(row.hit_count ?? 0),
+        prefetchCount,
+        readCount: Number(row.read_count ?? 0),
+        adoptedCount,
+        correctedCount: Number(row.corrected_count ?? 0),
+      };
+      if (reviewKind) out.reviewKind = reviewKind;
+      if (
+        typeof row.last_accessed_at === 'string' &&
+        row.last_accessed_at.length > 0
+      ) {
+        out.lastAccessedAt = row.last_accessed_at;
+      }
+      return out;
+    });
+  }
+
   /** Check whether `memoryId` has already been injected into `sessionId` in SQLite `prefetch_sessions`. */
   hasPrefetchSessionInjected(sessionId: string, memoryId: string): boolean {
     const sid = sessionId.trim();
@@ -2603,11 +2940,11 @@ export class SqliteIndexStore {
     db.run(
       `INSERT OR REPLACE INTO memories (
         id, title, content, summary, type, scope, tags_json,
-        keywords_json, anchors_json, env, symptom, pinned, expires_at, needs_review, review_reason,
+        keywords_json, anchors_json, env, symptom, pinned, expires_at, needs_review, review_kind, review_reason,
         status, confidence, supersedes, superseded_by, source_json,
         created_at, updated_at, valid_from, valid_to, recorded_at, trust_level,
         last_accessed_at, access_count, file_path
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         entry.id,
         entry.title,
@@ -2623,6 +2960,7 @@ export class SqliteIndexStore {
         pinned,
         entry.expiresAt ?? null,
         needsReview,
+        entry.reviewKind ?? null,
         entry.reviewReason ?? null,
         entry.status,
         entry.confidence,
@@ -2885,6 +3223,12 @@ function rowToMemoryMeta(row: SqliteRow): MemoryMetaRow {
   if (Number(row.pinned ?? 0) === 1) meta.pinned = true;
   if (typeof row.expires_at === 'string') meta.expiresAt = row.expires_at;
   if (Number(row.needs_review ?? 0) === 1) meta.needsReview = true;
+  if (typeof row.review_kind === 'string') {
+    const rk = row.review_kind.trim();
+    if (VALID_REVIEW_KINDS.has(rk)) {
+      meta.reviewKind = rk as MemoryReviewKind;
+    }
+  }
   if (typeof row.review_reason === 'string')
     meta.reviewReason = row.review_reason;
   if (typeof row.summary === 'string') meta.summary = row.summary;

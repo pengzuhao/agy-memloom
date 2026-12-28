@@ -1,7 +1,10 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { promises as fs, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import {
   DEFAULT_DREAM_MAX_BATCH_SIZE,
@@ -51,6 +54,7 @@ import {
   getDreamAuditRunDetail,
   getDreamCircuitStatus as loadDreamCircuitStatus,
   incrementDreamMemoryChangeCount,
+  listDreamAuditRunIds,
   loadDreamAuditRun,
   loadDreamHistory,
   releaseDreamLock,
@@ -130,6 +134,8 @@ import {
   type PrefetchQuery,
   type PrefetchResult,
   type RawDocument,
+  type ScoreboardActionKind,
+  type ScoreboardGoldenEvalSummary,
   type SearchQuery,
   type SearchResult,
   type SimilarMemoryMatch,
@@ -141,8 +147,17 @@ import {
   type UpdateMemoryInput,
   type VaultConfig,
   type VaultHealthStats,
+  type VaultScoreboard,
   type VaultStats,
 } from './types.js';
+import {
+  appendScoreboardSnapshot,
+  computeVaultScoreboard,
+  isMemoryStale90d,
+  loadLatestGoldenEval,
+  loadScoreboardHistory,
+  saveLatestGoldenEval,
+} from './scoreboard.js';
 import {
   Vault,
   assertSafeVaultTarget,
@@ -151,6 +166,20 @@ import {
   isImmutableBodyMemory,
   parseMemoryMarkdown,
 } from './vault/index.js';
+
+const execFileAsync = promisify(execFile);
+const VALID_SCOREBOARD_ACTIONS = new Set<string>([
+  'compress_memory_md',
+  'flag_stale_90d',
+  'bound_waste',
+  'enrich_keywords',
+  'review_conflicts',
+  'reset_circuit',
+  'pin',
+  'unpin',
+  'archive',
+  'bound_single',
+]);
 
 const CONVERSATION_CONNECTORS = new Set(['antigravity', 'agent-jsonl']);
 const VALID_MEMORY_TYPES = new Set<string>(MEMORY_TYPES);
@@ -1266,7 +1295,13 @@ export class MemLoomEngine {
     }
     let metrics: MemoryMetricsRecord | null = null;
     if (options?.recordAccess) {
-      metrics = this.index.recordAccessMetrics(id);
+      const nowIso = (this.nowProvider ? this.nowProvider() : new Date()).toISOString();
+      metrics = this.index.recordAccessMetrics(id, nowIso);
+      try {
+        this.index.getStore().recordPrefetchAdoption(id, nowIso);
+      } catch {
+        // Adoption telemetry must never break memory reads.
+      }
     } else {
       metrics = this.index.getMemoryMetrics(id);
     }
@@ -1329,6 +1364,13 @@ export class MemLoomEngine {
     };
     const updated = await this.vault.update(id, sanitizedInput);
     await this.index.upsertMemory(updated);
+    if (input.needsReview === true) {
+      try {
+        this.index.getStore().recordPrefetchCorrection(id);
+      } catch {
+        // Correction telemetry must never break updates.
+      }
+    }
     this.refreshVaultDirSnapshot();
     await this.recordMemoryChangeSafe(1);
     await this.heartbeatHeliumLockSafe();
@@ -1920,6 +1962,15 @@ export class MemLoomEngine {
     const report = await this.dreamEngine.run(effectiveOptions);
     if (!report.dryRun && !report.skipped) {
       await this.syncIndex(report.rolledBack ? { forceFull: true } : undefined);
+      try {
+        const postDreamScoreboard = await this.getScoreboard();
+        await appendScoreboardSnapshot(this.vaultPath, {
+          ranAt: report.ranAt ?? (this.nowProvider ? this.nowProvider() : new Date()).toISOString(),
+          score: postDreamScoreboard.totalScore,
+        });
+      } catch {
+        // Scoreboard snapshot persistence must never fail Dream.
+      }
     }
     return report;
   }
@@ -3302,6 +3353,434 @@ export class MemLoomEngine {
       nodeVersion: process.versions.node,
       checks,
       embeddingStatus,
+    };
+  }
+
+  /**
+   * Compute the live 4-dimension `VaultScoreboard` combining SQLite prefetch telemetry,
+   * vault hygiene/keyword checks, Dream undo/circuit trust, and Golden Eval snapshot.
+   */
+  async getScoreboard(): Promise<VaultScoreboard> {
+    await this.ensureOpen();
+    await this.ensureIndexFresh();
+    const now = this.nowProvider ? this.nowProvider() : new Date();
+    const store = this.index.getStore();
+    store.open();
+
+    const prefetch = store.getPrefetchTelemetrySummary(30, now);
+    const memories = store.getScoreboardMemoryMetrics();
+    const activeEntries = await this.vault.list({ status: 'active' });
+    const vaultEntriesById = new Map<string, MemoryEntry>();
+    for (const entry of activeEntries) {
+      vaultEntriesById.set(entry.id, entry);
+    }
+
+    const [dreamHistory, auditIds, circuit, history, goldenEval] = await Promise.all([
+      loadDreamHistory(this.vaultPath, 30),
+      listDreamAuditRunIds(this.vaultPath).catch(() => [] as string[]),
+      this.getDreamCircuitStatus(),
+      loadScoreboardHistory(this.vaultPath),
+      loadLatestGoldenEval(this.vaultPath),
+    ]);
+
+    const dreamAuditRuns: DreamAuditRunDetail[] = [];
+    for (const runId of auditIds.slice(0, 30)) {
+      const detail = await loadDreamAuditRun(this.vaultPath, runId).catch(() => null);
+      if (detail) {
+        dreamAuditRuns.push(detail);
+      }
+    }
+
+    let memoryMdLines = 0;
+    let memoryMdBytes = 0;
+    try {
+      const content = await fs.readFile(this.vault.paths.memoryMdFile, 'utf8');
+      memoryMdBytes = Buffer.byteLength(content, 'utf8');
+      memoryMdLines = content.length === 0 ? 0 : content.split('\n').length;
+    } catch {
+      memoryMdLines = 0;
+      memoryMdBytes = 0;
+    }
+
+    const autoDream = this.getAutoDreamConfig();
+    const maxIndexLines = autoDream.maxIndexLines ?? DEFAULT_DREAM_MAX_INDEX_LINES;
+    const maxIndexBytes = autoDream.maxIndexBytes ?? DEFAULT_DREAM_MAX_INDEX_BYTES;
+    const maxEstimatedTokensPerRun =
+      autoDream.agent?.maxEstimatedTokensPerRun ?? 30_000;
+
+    return computeVaultScoreboard({
+      memories,
+      vaultEntriesById,
+      prefetch,
+      dreamHistory,
+      dreamAuditRuns,
+      circuit,
+      memoryMdLines,
+      memoryMdBytes,
+      maxIndexLines,
+      maxIndexBytes,
+      maxEstimatedTokensPerRun,
+      history,
+      goldenEval,
+      now,
+    });
+  }
+
+  /**
+   * Run the deterministic Golden Eval harness (`scripts/run-eval.mjs --json`) with a 45s timeout,
+   * parse its structured metrics, persist `.memloom/eval-latest.json`, and return the summary.
+   */
+  async runGoldenEval(scriptPath?: string): Promise<ScoreboardGoldenEvalSummary> {
+    await this.ensureOpen();
+    const defaultScriptPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '..',
+      'scripts',
+      'run-eval.mjs'
+    );
+    const resolvedScript = scriptPath ? path.resolve(scriptPath) : defaultScriptPath;
+
+    try {
+      await fs.access(resolvedScript);
+    } catch {
+      throw new Error(`Golden eval script not found: ${resolvedScript}`);
+    }
+
+    let stdout = '';
+    try {
+      const result = await execFileAsync(
+        process.execPath,
+        [resolvedScript, '--json'],
+        {
+          timeout: 45_000,
+          maxBuffer: 10 * 1024 * 1024,
+          cwd: path.resolve(path.dirname(resolvedScript), '..'),
+        }
+      );
+      stdout = result.stdout;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`Golden eval execution failed: ${message}`);
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stdout) as Record<string, unknown>;
+    } catch {
+      throw new Error('Golden eval script did not emit valid JSON output.');
+    }
+
+    const summaryObj = parsed.summary as Record<string, unknown> | undefined;
+    const byDimensionObj = parsed.byDimension as Record<string, Record<string, unknown>> | undefined;
+    const casesArr = Array.isArray(parsed.cases)
+      ? (parsed.cases as Array<Record<string, unknown>>)
+      : null;
+
+    if (!summaryObj || typeof summaryObj !== 'object') {
+      throw new Error('Golden eval JSON output is missing required "summary" object.');
+    }
+
+    const round1 = (v: number): number => Math.round(v * 10) / 10;
+    const round3 = (v: number): number => Math.round(v * 1000) / 1000;
+
+    // Compute exact Recall@3 from per-case top-5 rankings when available.
+    let recallAt3: number | undefined;
+    if (casesArr) {
+      const retrievalCases = casesArr.filter(
+        (c) => Array.isArray(c.expectedIds) && c.expectedIds.length > 0
+      );
+      if (retrievalCases.length > 0) {
+        let sumFrac = 0;
+        for (const c of retrievalCases) {
+          const expected = (c.expectedIds as unknown[]).map(String);
+          const top5 = Array.isArray(c.searchTop5Ids)
+            ? (c.searchTop5Ids as unknown[]).map(String)
+            : [];
+          const top3 = top5.slice(0, 3);
+          const found = expected.filter((id) => top3.includes(id)).length;
+          sumFrac += found / expected.length;
+        }
+        recallAt3 = round1((sumFrac / retrievalCases.length) * 100);
+      }
+    } else if (typeof summaryObj.recallAt5 === 'number' && Number.isFinite(summaryObj.recallAt5)) {
+      recallAt3 = round1(summaryObj.recallAt5 * 100);
+    }
+
+    const mrr =
+      typeof summaryObj.mrr === 'number' && Number.isFinite(summaryObj.mrr)
+        ? round3(summaryObj.mrr)
+        : undefined;
+
+    const anchorDim = byDimensionObj?.anchor_exact;
+    let anchorHit: number | undefined;
+    if (anchorDim) {
+      const rawAnchor =
+        typeof anchorDim.recallAt1 === 'number' && Number.isFinite(anchorDim.recallAt1)
+          ? anchorDim.recallAt1
+          : typeof anchorDim.recallAt5 === 'number' && Number.isFinite(anchorDim.recallAt5)
+            ? anchorDim.recallAt5
+            : typeof anchorDim.passRate === 'number' && Number.isFinite(anchorDim.passRate)
+              ? anchorDim.passRate
+              : undefined;
+      if (rawAnchor !== undefined) {
+        anchorHit = round1(rawAnchor * 100);
+      }
+    }
+
+    let crossScopeZeroLeak: number | undefined;
+    if (casesArr) {
+      const scopeCases = casesArr.filter((c) => c.dimension === 'scope_trust_isolation');
+      if (scopeCases.length > 0) {
+        const cleanCount = scopeCases.filter((c) => c.hadForbiddenLeak !== true).length;
+        crossScopeZeroLeak = round1((cleanCount / scopeCases.length) * 100);
+      }
+    }
+    if (
+      crossScopeZeroLeak === undefined &&
+      typeof summaryObj.scopeTrustAccuracy === 'number' &&
+      Number.isFinite(summaryObj.scopeTrustAccuracy)
+    ) {
+      crossScopeZeroLeak = round1(summaryObj.scopeTrustAccuracy * 100);
+    }
+
+    const totalCases =
+      typeof summaryObj.totalCases === 'number' && Number.isFinite(summaryObj.totalCases)
+        ? Math.max(0, Math.round(summaryObj.totalCases))
+        : casesArr?.length;
+
+    if (mrr === undefined && recallAt3 === undefined) {
+      throw new Error('Golden eval JSON output is missing required MRR / recall metrics.');
+    }
+
+    const ranAt = (this.nowProvider ? this.nowProvider() : new Date()).toISOString();
+    const evalSummary: ScoreboardGoldenEvalSummary = {
+      available: true,
+      ...(recallAt3 !== undefined ? { recallAt3 } : {}),
+      ...(mrr !== undefined ? { mrr } : {}),
+      ...(anchorHit !== undefined ? { anchorHit } : {}),
+      ...(crossScopeZeroLeak !== undefined ? { crossScopeZeroLeak } : {}),
+      ...(totalCases !== undefined ? { totalCases } : {}),
+      ranAt,
+    };
+
+    await saveLatestGoldenEval(this.vaultPath, evalSummary);
+    return evalSummary;
+  }
+
+  /**
+   * Execute an explicit Scoreboard remediation action with strict target validation
+   * so invalid IDs never mutate unrelated memories.
+   */
+  async applyScoreboardAction(input: {
+    actionKind: ScoreboardActionKind | 'pin' | 'unpin' | 'archive' | 'bound_single';
+    memoryId?: string;
+    memoryIds?: string[];
+  }): Promise<{ ok: boolean; message: string; scoreboard: VaultScoreboard }> {
+    await this.ensureOpen();
+    if (!input || !VALID_SCOREBOARD_ACTIONS.has(input.actionKind)) {
+      throw new Error(
+        `Invalid scoreboard action "${String(input?.actionKind ?? '')}".`
+      );
+    }
+
+    const action = input.actionKind;
+    const singleItemActions = new Set(['pin', 'unpin', 'archive', 'bound_single']);
+
+    if (singleItemActions.has(action)) {
+      const targetId = typeof input.memoryId === 'string' ? input.memoryId.trim() : '';
+      if (!targetId) {
+        throw new Error(`Action "${action}" requires a non-empty memoryId.`);
+      }
+      const existing = await this.vault.get(targetId);
+      if (!existing) {
+        throw new Error(`Memory not found: "${targetId}".`);
+      }
+
+      if (action === 'pin') {
+        await this.update(targetId, { pinned: true });
+        return {
+          ok: true,
+          message: `Pinned "${existing.title}" (${targetId}).`,
+          scoreboard: await this.getScoreboard(),
+        };
+      }
+      if (action === 'unpin') {
+        await this.update(targetId, { pinned: false });
+        return {
+          ok: true,
+          message: `Unpinned "${existing.title}" (${targetId}).`,
+          scoreboard: await this.getScoreboard(),
+        };
+      }
+      if (action === 'archive') {
+        await this.update(targetId, { status: 'archived' });
+        return {
+          ok: true,
+          message: `Archived "${existing.title}" (${targetId}).`,
+          scoreboard: await this.getScoreboard(),
+        };
+      }
+      // bound_single
+      await this.update(targetId, {
+        trustLevel: 'auto',
+        needsReview: true,
+        reviewKind: 'general',
+        reviewReason: 'High-waste prefetch entry bounded via Scoreboard',
+      });
+      return {
+        ok: true,
+        message: `Bounded prefetch for "${existing.title}" (${targetId}).`,
+        scoreboard: await this.getScoreboard(),
+      };
+    }
+
+    if (action === 'reset_circuit') {
+      await this.resetDreamCircuit();
+      return {
+        ok: true,
+        message: 'Reset Stage 2 Agent Dream circuit breaker and backoff timer.',
+        scoreboard: await this.getScoreboard(),
+      };
+    }
+
+    if (action === 'compress_memory_md') {
+      const report = await this.dream({ force: true, ruleOnly: true, dryRun: false });
+      return {
+        ok: true,
+        message: `Rebuilt MEMORY.md via Stage 1 rule consolidation (${report.memoryMdLines} lines).`,
+        scoreboard: await this.getScoreboard(),
+      };
+    }
+
+    // Batch actions: validate explicit memoryIds first before mutating anything.
+    const resolveTargetIds = async (fallbackIds: () => string[]): Promise<string[]> => {
+      if (Array.isArray(input.memoryIds) && input.memoryIds.length > 0) {
+        const cleaned = Array.from(
+          new Set(input.memoryIds.map((id) => id.trim()).filter((id) => id.length > 0))
+        );
+        for (const id of cleaned) {
+          const exists = await this.vault.get(id);
+          if (!exists) {
+            throw new Error(`Memory not found: "${id}".`);
+          }
+        }
+        return cleaned;
+      }
+      return fallbackIds();
+    };
+
+    const store = this.index.getStore();
+    store.open();
+    const nowMs = (this.nowProvider ? this.nowProvider() : new Date()).getTime();
+    const metricRows = store.getScoreboardMemoryMetrics();
+
+    if (action === 'flag_stale_90d') {
+      const targetIds = await resolveTargetIds(() =>
+        metricRows.filter((r) => isMemoryStale90d(r, nowMs)).map((r) => r.id)
+      );
+      let count = 0;
+      for (const id of targetIds) {
+        await this.update(id, {
+          needsReview: true,
+          reviewKind: 'hygiene',
+          reviewReason: 'Stale > 90 days with zero hits',
+        });
+        count += 1;
+      }
+      return {
+        ok: true,
+        message: `Flagged ${count} stale (90d zero-hit) memor${count === 1 ? 'y' : 'ies'} for review.`,
+        scoreboard: await this.getScoreboard(),
+      };
+    }
+
+    if (action === 'bound_waste') {
+      const targetIds = await resolveTargetIds(() =>
+        metricRows
+          .filter((r) => r.status === 'active' && r.prefetchCount >= 5 && r.adoptedCount === 0)
+          .map((r) => r.id)
+      );
+      let count = 0;
+      for (const id of targetIds) {
+        await this.update(id, {
+          trustLevel: 'auto',
+          needsReview: true,
+          reviewKind: 'general',
+          reviewReason: 'High-waste prefetch entry bounded via Scoreboard',
+        });
+        count += 1;
+      }
+      return {
+        ok: true,
+        message: `Bounded ${count} high-waste prefetch memor${count === 1 ? 'y' : 'ies'}.`,
+        scoreboard: await this.getScoreboard(),
+      };
+    }
+
+    if (action === 'enrich_keywords') {
+      const targetIds = await resolveTargetIds(() =>
+        metricRows
+          .filter((r) => r.status === 'active' && r.keywords.length < 4)
+          .map((r) => r.id)
+      );
+      let count = 0;
+      for (const id of targetIds) {
+        const entry = await this.vault.get(id);
+        if (!entry) continue;
+        const kwSet = new Set<string>(
+          (entry.keywords ?? []).map((k) => k.trim()).filter((k) => k.length > 0)
+        );
+        const candidates = [
+          ...entry.tags,
+          ...(entry.anchors ?? []),
+          ...entry.title
+            .split(/[\s/_,.:;()[\]{}|]+/)
+            .map((t) => t.trim())
+            .filter((t) => t.length >= 2),
+          entry.type,
+        ];
+        for (const tok of candidates) {
+          if (kwSet.size >= 6) break;
+          if (tok.length >= 2 && tok.length <= 40) {
+            kwSet.add(tok.toLowerCase());
+          }
+        }
+        const nextKeywords = Array.from(kwSet);
+        if (nextKeywords.length > (entry.keywords?.length ?? 0)) {
+          await this.update(id, { keywords: nextKeywords });
+          count += 1;
+        }
+      }
+      return {
+        ok: true,
+        message: `Enriched trigger keywords on ${count} active memor${count === 1 ? 'y' : 'ies'}.`,
+        scoreboard: await this.getScoreboard(),
+      };
+    }
+
+    // review_conflicts
+    const targetIds = await resolveTargetIds(() =>
+      metricRows
+        .filter((r) => r.status === 'active' && r.reviewKind === 'conflict')
+        .map((r) => r.id)
+    );
+    let count = 0;
+    for (const id of targetIds) {
+      const entry = await this.vault.get(id);
+      if (!entry) continue;
+      if (!entry.needsReview) {
+        await this.update(id, {
+          needsReview: true,
+          reviewKind: entry.reviewKind ?? 'conflict',
+          reviewReason: entry.reviewReason ?? 'Flagged via Scoreboard review queue',
+        });
+      }
+      count += 1;
+    }
+    return {
+      ok: true,
+      message: `${count} conflict/review item(s) queued for inspection.`,
+      scoreboard: await this.getScoreboard(),
     };
   }
 }

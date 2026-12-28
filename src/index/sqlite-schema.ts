@@ -1,5 +1,6 @@
 import type {
   MemoryEntry,
+  MemoryReviewKind,
   MemorySource,
   MemoryStatus,
   MemoryTrustLevel,
@@ -126,6 +127,7 @@ export interface MemoryMetaRow {
   pinned?: boolean;
   expiresAt?: string;
   needsReview?: boolean;
+  reviewKind?: MemoryReviewKind;
   reviewReason?: string;
   status: MemoryStatus;
   confidence: number;
@@ -531,6 +533,15 @@ function tableExists(db: SqliteDatabaseAdapter, tableName: string): boolean {
   return row !== null;
 }
 
+function hasColumn(
+  db: SqliteDatabaseAdapter,
+  tableName: string,
+  columnName: string
+): boolean {
+  const cols = db.all(`PRAGMA table_info(${tableName})`);
+  return cols.some((c) => String(c.name) === columnName);
+}
+
 function parseStringArrayJson(raw: unknown): string[] {
   if (typeof raw !== 'string') return [];
   try {
@@ -642,6 +653,11 @@ export function initializeAndMigrateSchema(
         tableExists(db, 'entities') &&
         tableExists(db, 'memory_edges') &&
         tableExists(db, 'prefetch_sessions') &&
+        tableExists(db, 'prefetch_events') &&
+        hasColumn(db, 'memory_metrics', 'adopted_count') &&
+        hasColumn(db, 'memory_metrics', 'corrected_count') &&
+        hasColumn(db, 'prefetch_sessions', 'expanded_at') &&
+        hasColumn(db, 'memories', 'review_kind') &&
         (!db.supportsFts5 || tableExists(db, 'memories_fts_anchors'))
       ) {
         const ftsAvailable =
@@ -690,6 +706,7 @@ export function initializeAndMigrateSchema(
       pinned INTEGER NOT NULL DEFAULT 0,
       expires_at TEXT,
       needs_review INTEGER NOT NULL DEFAULT 0,
+      review_kind TEXT,
       review_reason TEXT,
       status TEXT NOT NULL,
       confidence REAL NOT NULL,
@@ -734,18 +751,36 @@ export function initializeAndMigrateSchema(
       hit_count INTEGER NOT NULL DEFAULT 0,
       last_hit_at TEXT,
       prefetch_count INTEGER NOT NULL DEFAULT 0,
-      read_count INTEGER NOT NULL DEFAULT 0
+      read_count INTEGER NOT NULL DEFAULT 0,
+      adopted_count INTEGER NOT NULL DEFAULT 0,
+      corrected_count INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS prefetch_sessions (
       session_id TEXT NOT NULL,
       memory_id TEXT NOT NULL,
       injected_at TEXT NOT NULL,
+      expanded_at TEXT,
       PRIMARY KEY (session_id, memory_id)
     );
 
     CREATE INDEX IF NOT EXISTS idx_prefetch_sessions_injected_at
       ON prefetch_sessions(injected_at);
+
+    CREATE TABLE IF NOT EXISTS prefetch_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      zone TEXT NOT NULL,
+      scope TEXT,
+      injected_ids TEXT NOT NULL,
+      injected_count INTEGER NOT NULL,
+      injected_tokens INTEGER NOT NULL,
+      latency_ms INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_prefetch_events_created_at
+      ON prefetch_events(created_at);
 
     CREATE TABLE IF NOT EXISTS entities (
       id TEXT PRIMARY KEY,
@@ -837,6 +872,7 @@ export function initializeAndMigrateSchema(
   migrateToV3(db, ftsAvailable, trigramAvailable);
   migrateToV4(db, previousVersion);
   migrateToV5(db, previousVersion, ftsAvailable, anchorsFtsAvailable);
+  migrateScoreboardTelemetry(db);
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_memories_valid_from ON memories(valid_from);
@@ -1170,4 +1206,42 @@ function migrateToV5(
       );
     }
   }
+}
+
+/**
+ * Purely additive scoreboard telemetry migration (keeps SCHEMA_VERSION = '5'):
+ * - Adds `memories.review_kind` if missing
+ * - Adds `memory_metrics.adopted_count` and `memory_metrics.corrected_count` if missing
+ * - Adds `prefetch_sessions.expanded_at` if missing
+ * - Ensures `prefetch_events` table and `idx_prefetch_events_created_at` index exist
+ */
+function migrateScoreboardTelemetry(db: SqliteDatabaseAdapter): void {
+  if (!hasColumn(db, 'memories', 'review_kind')) {
+    db.exec('ALTER TABLE memories ADD COLUMN review_kind TEXT');
+  }
+  if (!hasColumn(db, 'memory_metrics', 'adopted_count')) {
+    db.exec('ALTER TABLE memory_metrics ADD COLUMN adopted_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!hasColumn(db, 'memory_metrics', 'corrected_count')) {
+    db.exec('ALTER TABLE memory_metrics ADD COLUMN corrected_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!hasColumn(db, 'prefetch_sessions', 'expanded_at')) {
+    db.exec('ALTER TABLE prefetch_sessions ADD COLUMN expanded_at TEXT');
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS prefetch_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      zone TEXT NOT NULL,
+      scope TEXT,
+      injected_ids TEXT NOT NULL,
+      injected_count INTEGER NOT NULL,
+      injected_tokens INTEGER NOT NULL,
+      latency_ms INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_prefetch_events_created_at
+      ON prefetch_events(created_at);
+  `);
 }
