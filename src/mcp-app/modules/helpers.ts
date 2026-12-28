@@ -307,46 +307,60 @@ export function formatCompactTokens(tokens: number | undefined): string {
   return String(Math.round(tokens));
 }
 
-/** Format live AutoDream threshold progress for the Wiki subbar. */
+/** Format live two-stage AutoDream progress (Stage 1 cooldown/days + Stage 2 queue/weekly quota). */
 export function formatAutoDreamProgressLabel(
   dreamState: DreamStateSummary | null | undefined,
   autoDreamConfig: AutoDreamConfigLike | null | undefined,
   lang: UiLanguage,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  circuit?: DreamCircuitStatus | null
 ): string {
-  const minHours = dreamState?.minHoursSinceLast ?? autoDreamConfig?.minHoursSinceLast ?? 24;
-  const minChanges = dreamState?.minMemoryChanges ?? autoDreamConfig?.minMemoryChanges ?? 20;
-  const minQuestions =
-    dreamState?.minQuestionsSinceLast ?? autoDreamConfig?.minQuestionsSinceLast ?? 100;
-  const changes = Math.max(0, dreamState?.memoryChangesSinceLastDream ?? 0);
-  const questions = Math.max(
+  const ruleMinHours = autoDreamConfig?.rule?.minCooldownHours ?? 12;
+  const ruleMinDays = autoDreamConfig?.rule?.minDaysSinceLast ?? 3;
+  const agentMinHours = autoDreamConfig?.agent?.minCooldownHours ?? 24;
+  const agentMinQueue = autoDreamConfig?.agent?.minSemanticItems ?? 5;
+  const maxRuns = autoDreamConfig?.agent?.maxRunsPerWeek ?? circuit?.maxRunsPerWeek ?? 7;
+  const runs = Math.max(0, circuit?.runsInLast7Days ?? 0);
+  const queue = Math.max(
     0,
-    dreamState?.questionsSinceLastDream ?? dreamState?.sessionsSinceLastDream ?? 0
+    circuit?.lastSemanticQueueCount ?? dreamState?.lastSemanticQueueCount ?? 0
   );
 
-  if (!dreamState?.lastDreamAt) {
-    return t(lang, 'dream.progressNever', {
-      changes,
-      minChanges,
-      questions,
-      minQuestions,
+  const lastRuleIso =
+    dreamState?.lastRuleDreamAt ?? circuit?.lastRuleDreamAt ?? dreamState?.lastDreamAt ?? null;
+  if (!lastRuleIso) {
+    return t(lang, 'dream.progressTwoStageNever', {
+      ruleMinHours,
+      ruleMinDays,
+      queue,
+      agentMinQueue,
+      runs,
+      maxRuns,
     });
   }
 
-  const ts = Date.parse(dreamState.lastDreamAt);
+  const ts = Date.parse(lastRuleIso);
   const elapsedHours = Number.isFinite(ts) ? Math.max(0, (nowMs - ts) / 3_600_000) : 0;
-  const hours =
+  const ruleHours =
     elapsedHours < 10
       ? elapsedHours.toFixed(1).replace(/\.0$/, '')
       : String(Math.floor(elapsedHours));
+  const elapsedDays = elapsedHours / 24;
+  const ruleDays =
+    elapsedDays < 10
+      ? elapsedDays.toFixed(1).replace(/\.0$/, '')
+      : String(Math.floor(elapsedDays));
 
-  return t(lang, 'dream.progressRan', {
-    hours,
-    minHours,
-    changes,
-    minChanges,
-    questions,
-    minQuestions,
+  return t(lang, 'dream.progressTwoStage', {
+    ruleHours,
+    ruleMinHours,
+    ruleDays,
+    ruleMinDays,
+    agentMinHours,
+    queue,
+    agentMinQueue,
+    runs,
+    maxRuns,
   });
 }
 

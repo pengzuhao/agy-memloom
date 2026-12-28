@@ -263,14 +263,40 @@ export interface HooksConfigLike {
   autoCapture?: boolean;
 }
 
+export interface AutoDreamRuleConfigLike {
+  enabled?: boolean;
+  minCooldownHours?: number;
+  minDaysSinceLast?: number;
+  minNewOrDirtyItems?: number;
+  maxBatchSize?: number;
+}
+
+export interface AutoDreamAgentConfigLike {
+  enabled?: boolean;
+  minCooldownHours?: number;
+  minDaysSinceLast?: number;
+  minSemanticItems?: number;
+  maxItemsPerRun?: number;
+  maxRunsPerWeek?: number;
+  maxEstimatedTokensPerRun?: number;
+  maxConsecutiveFailures?: number;
+  model?: string;
+}
+
 export interface AutoDreamConfigLike {
   enabled: boolean;
   minHoursSinceLast: number;
   minMemoryChanges: number;
   minQuestionsSinceLast: number;
   model: string;
+  minDaysSinceLast?: number;
+  minInboxOrDirtyItems?: number;
+  maxBatchSize?: number;
+  inboxMaxAgeDays?: number;
   maxIndexLines?: number;
   maxIndexBytes?: number;
+  rule?: AutoDreamRuleConfigLike;
+  agent?: AutoDreamAgentConfigLike;
 }
 
 export interface AppSetSwitchPayload {
@@ -492,6 +518,17 @@ export interface AppReleaseDreamLockPayload {
   released: boolean;
   reason?: string | null;
   dreamLock: DreamLockLike | null;
+}
+
+export interface AppSaveAutomationConfigInput {
+  sessionStartInject?: boolean;
+  turnPrefetch?: boolean;
+  autoCapture?: boolean;
+  switches?: Partial<Record<FeatureSwitchName, boolean>>;
+  autoDream?: Partial<Omit<AutoDreamConfigLike, 'rule' | 'agent'>> & {
+    rule?: AutoDreamRuleConfigLike;
+    agent?: AutoDreamAgentConfigLike;
+  };
 }
 
 export interface AppSaveAutomationConfigPayload {

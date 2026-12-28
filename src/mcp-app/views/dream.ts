@@ -28,7 +28,9 @@ export function renderAutoDreamProgressPillHtml(): string {
   const progressText = formatAutoDreamProgressLabel(
     state.dreamState,
     state.autoDreamConfig,
-    state.lang
+    state.lang,
+    undefined,
+    state.dreamCircuit ?? state.stats?.dreamCircuit
   );
   return `<button type="button" class="ml-tag ml-dream-progress-pill" data-open-auto-settings="1" title="${at('dream.progressTooltip')}" style="cursor:pointer;"><span class="ml-label-full">${escapeHtml(progressText)}</span><span class="ml-label-short">${ht('dream.progressShort')}</span></button>`;
 }
@@ -223,6 +225,8 @@ export function renderOrganizeView(): string {
     state.dreamUnlockBusy
   );
 
+  const autonomyHintHtml = `<div class="ml-card-desc" style="margin:0;padding:6px 16px;font-size:11.5px;border-bottom:1px solid var(--b1);background:var(--bg1);">${ht('dream.autonomyHint')}</div>`;
+
   if (state.dreamHistory.length === 0) {
     const topNoticeHtml = state.dreamReport
       ? renderDreamReportCardHtml(
@@ -233,7 +237,7 @@ export function renderOrganizeView(): string {
           buildMemoryTitleMap()
         )
       : renderDreamHeliumNoticeHtml();
-    return `${topControlBarHtml}${healthAndCircuitHtml}${lockBannerHtml}${topNoticeHtml}<div class="ml-org-empty-wrap"><div class="ml-org-empty-card"><div class="ml-org-empty-icon" aria-hidden="true">✦</div><h3>${ht('org.emptyTitle')}</h3><p>${ht('org.emptyDesc')}</p><div class="ml-org-empty-actions">${btn(`data-run-dream="rule"${dis}`, ht('circuit.runRuleDream'))}${btn(`data-dream-helium="1"${dis}`, ht('org.emptyAiRun'), 'ml-btn-primary ml-btn-sm')}</div></div></div>`;
+    return `${topControlBarHtml}${healthAndCircuitHtml}${lockBannerHtml}${autonomyHintHtml}${topNoticeHtml}<div class="ml-org-empty-wrap"><div class="ml-org-empty-card"><div class="ml-org-empty-icon" aria-hidden="true">✦</div><h3>${ht('org.emptyTitle')}</h3><p>${ht('org.emptyDesc')}</p><div class="ml-org-empty-actions">${btn(`data-run-dream="rule"${dis}`, ht('circuit.runRuleDream'))}${btn(`data-dream-helium="1"${dis}`, ht('org.emptyAiRun'), 'ml-btn-primary ml-btn-sm')}</div></div></div>`;
   }
 
   const filteredRuns = filterDreamHistoryRuns(state.dreamHistory, state.organizeRunFilter);
@@ -313,7 +317,7 @@ export function renderOrganizeView(): string {
           })
           .join('');
 
-  return `${topControlBarHtml}${healthAndCircuitHtml}${lockBannerHtml}<div class="ml-org-split ${
+  return `${topControlBarHtml}${healthAndCircuitHtml}${lockBannerHtml}${autonomyHintHtml}<div class="ml-org-split ${
     state.organizeMobileDetailOpen ? 'is-mobile-detail' : ''
   }"><aside class="ml-org-left"><div class="ml-org-left-head"><span class="ml-org-left-title">${ht('org.runsTitle', { count: filteredRuns.length })}</span><div class="ml-org-seg">${filterSegHtml}</div></div><div class="ml-org-run-list">${runListHtml}</div></aside><section class="ml-org-right">${renderOrganizeDetailPaneHtml(selectedRun)}</section></div>`;
 }

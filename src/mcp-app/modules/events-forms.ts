@@ -526,9 +526,16 @@ function handleRootSubmit(ev: SubmitEvent): void {
       if (!Number.isFinite(parsed)) return fallback;
       return Math.min(max, Math.max(min, parsed));
     };
-    const minHoursSinceLast = parseBound(val('minHoursSinceLast'), 24, 0, 720);
-    const minMemoryChanges = parseBound(val('minMemoryChanges'), 20, 1, 1000);
-    const minQuestionsSinceLast = parseBound(val('minQuestionsSinceLast'), 100, 1, 5000);
+    const ruleMinCooldownHours = parseBound(val('ruleMinCooldownHours'), 12, 0, 720);
+    const ruleMinDaysSinceLast = parseBound(val('ruleMinDaysSinceLast'), 3, 0, 365);
+    const ruleMinNewOrDirtyItems = parseBound(val('ruleMinNewOrDirtyItems'), 10, 1, 1000);
+    const agentMinCooldownHours = parseBound(val('agentMinCooldownHours'), 24, 0, 720);
+    const agentMaxRunsPerWeek = parseBound(val('agentMaxRunsPerWeek'), 7, 1, 100);
+    const agentMinSemanticItems = parseBound(val('agentMinSemanticItems'), 5, 1, 1000);
+    const agentMaxItemsPerRun = parseBound(val('agentMaxItemsPerRun'), 25, 1, 200);
+
+    const existingRule = state.autoDreamConfig.rule ?? {};
+    const existingAgent = state.autoDreamConfig.agent ?? {};
 
     state.automationSaving = true;
     uiHooks.render();
@@ -539,10 +546,21 @@ function handleRootSubmit(ev: SubmitEvent): void {
           {
             autoDream: {
               enabled: state.autoDreamConfig.enabled,
-              minHoursSinceLast,
-              minMemoryChanges,
-              minQuestionsSinceLast,
               model: state.autoDreamConfig.model || 'gemini-helium-medium',
+              rule: {
+                ...existingRule,
+                minCooldownHours: ruleMinCooldownHours,
+                minDaysSinceLast: ruleMinDaysSinceLast,
+                minNewOrDirtyItems: ruleMinNewOrDirtyItems,
+              },
+              agent: {
+                ...existingAgent,
+                model: existingAgent.model || state.autoDreamConfig.model || 'gemini-helium-medium',
+                minCooldownHours: agentMinCooldownHours,
+                maxRunsPerWeek: agentMaxRunsPerWeek,
+                minSemanticItems: agentMinSemanticItems,
+                maxItemsPerRun: agentMaxItemsPerRun,
+              },
             },
           }
         );

@@ -966,21 +966,68 @@ describe('Knowledge Graph Modes 2–4 Renderers (Style B Craft — src/mcp-app/g
     expect(formatCompactTokens(12500)).toBe('13k');
 
     const now = Date.parse('2026-12-24T12:00:00Z');
-    const prog = formatAutoDreamProgressLabel(
+    const progDefault = formatAutoDreamProgressLabel(
       {
-        lastDreamAt: '2026-12-24T06:00:00Z',
+        lastRuleDreamAt: '2026-12-24T06:00:00Z',
         sessionsSinceLastDream: 15,
-        questionsSinceLastDream: 15,
-        memoryChangesSinceLastDream: 4,
-        minHoursSinceLast: 24,
-        minMemoryChanges: 20,
-        minQuestionsSinceLast: 100,
+        lastSemanticQueueCount: 2,
       },
       null,
       'zh',
       now
     );
-    expect(prog).toBe('距上次 6h / 24h · 记忆变动 4 / 20 · 提问 15 / 100');
+    expect(progDefault).toBe('阶段1 6h/12h · 0.3d/3d · 阶段2 冷却 24h · 队列 2/5 · 本周 0/7');
+
+    const progNeverEn = formatAutoDreamProgressLabel(
+      { sessionsSinceLastDream: 0 },
+      {
+        enabled: true,
+        minHoursSinceLast: 24,
+        minMemoryChanges: 20,
+        minQuestionsSinceLast: 100,
+        model: 'gemini-helium-medium',
+        rule: { minCooldownHours: 8, minDaysSinceLast: 2 },
+        agent: { minCooldownHours: 48, minSemanticItems: 6, maxRunsPerWeek: 3 },
+      },
+      'en',
+      now,
+      {
+        agentCircuitBroken: false,
+        consecutiveAgentFailures: 0,
+        maxConsecutiveFailures: 3,
+        runsInLast7Days: 1,
+        maxRunsPerWeek: 3,
+        lastSemanticQueueCount: 4,
+      }
+    );
+    expect(progNeverEn).toBe('S1 Never (8h/2d) · S2 Queue 4/6 · Week 1/3');
+
+    const progRanCustom = formatAutoDreamProgressLabel(
+      {
+        lastRuleDreamAt: '2026-12-23T12:00:00Z',
+        sessionsSinceLastDream: 10,
+      },
+      {
+        enabled: true,
+        minHoursSinceLast: 24,
+        minMemoryChanges: 20,
+        minQuestionsSinceLast: 100,
+        model: 'gemini-helium-medium',
+        rule: { minCooldownHours: 12, minDaysSinceLast: 3 },
+        agent: { minCooldownHours: 24, minSemanticItems: 5, maxRunsPerWeek: 7 },
+      },
+      'en',
+      now,
+      {
+        agentCircuitBroken: false,
+        consecutiveAgentFailures: 0,
+        maxConsecutiveFailures: 3,
+        runsInLast7Days: 2,
+        maxRunsPerWeek: 7,
+        lastSemanticQueueCount: 5,
+      }
+    );
+    expect(progRanCustom).toBe('S1 24h/12h · 1d/3d · S2 24h · Queue 5/5 · Week 2/7');
 
     const histHtml = renderDreamHistoryCardHtml(
       [
@@ -1693,6 +1740,18 @@ describe('v0.11 Anti-Bloat Governance, Feature Switches, Health Watermarks & Web
     expect(bundleHtml).toContain('data-open-flag-review');
     expect(bundleHtml).toContain('data-clear-review');
     expect(bundleHtml).toContain('data-run-dream="rule"');
+    // Two-stage AutoDream Settings form fields (legacy 3-input form replaced)
+    expect(bundleHtml).toContain('ruleMinCooldownHours');
+    expect(bundleHtml).toContain('ruleMinDaysSinceLast');
+    expect(bundleHtml).toContain('ruleMinNewOrDirtyItems');
+    expect(bundleHtml).toContain('agentMinCooldownHours');
+    expect(bundleHtml).toContain('agentMaxRunsPerWeek');
+    expect(bundleHtml).toContain('agentMinSemanticItems');
+    expect(bundleHtml).toContain('agentMaxItemsPerRun');
+    expect(bundleHtml).toContain('Step-4');
+    expect(bundleHtml).not.toContain('ml-auto-min-hours');
+    expect(bundleHtml).not.toContain('ml-auto-min-changes');
+    expect(bundleHtml).not.toContain('ml-auto-min-questions');
   });
 });
 
