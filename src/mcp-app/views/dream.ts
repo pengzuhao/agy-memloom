@@ -23,6 +23,7 @@ import {
   type OrganizeRunFilter,
 } from '../modules/helpers.js';
 import { state } from '../modules/state.js';
+import { renderScoreboardAuditConsoleHtml } from './scoreboard.js';
 
 export function renderAutoDreamProgressPillHtml(): string {
   const progressText = formatAutoDreamProgressLabel(
@@ -207,8 +208,18 @@ export function renderOrganizeView(): string {
   const topControlBarHtml = `<div class="ml-subbar ml-org-subbar"><div class="ml-subbar-group ml-org-subbar-left">${renderAutoDreamToggleBtnHtml()}${renderAutoDreamProgressPillHtml()}</div><div class="ml-subbar-group ml-org-subbar-right">${btn(`data-run-dream="dry" title="${at('org.btnDryRunTooltip')}"${dis}`, dryBtnLabel)}${btn(`data-run-dream="rule" title="${at('circuit.runRuleDreamTooltip')}"${dis}`, ruleDreamBtnLabel)}${renderHeliumDreamBtnHtml()}</div></div>`;
 
   const pinnedFallback = state.allMemories.filter((m) => m.pinned).length;
+  const scoreboardHtml = state.scoreboard
+    ? renderScoreboardAuditConsoleHtml({
+        scoreboard: state.scoreboard,
+        activeTab: state.scoreboardTab,
+        scopeFilter: state.scoreboardScopeFilter,
+        evalBusy: state.scoreboardEvalBusy,
+        actionBusyKey: state.scoreboardActionBusyKey,
+        lang: state.lang,
+      })
+    : '';
   const healthAndCircuitHtml = renderHealthAndCircuitStripHtml({
-    health: state.health ?? state.stats?.health,
+    health: state.scoreboard ? null : state.health ?? state.stats?.health,
     circuit: state.dreamCircuit ?? state.stats?.dreamCircuit,
     zeroTokenMode: state.zeroTokenMode,
     maxIndexLines: state.autoDreamConfig.maxIndexLines ?? 200,
@@ -237,7 +248,7 @@ export function renderOrganizeView(): string {
           buildMemoryTitleMap()
         )
       : renderDreamHeliumNoticeHtml();
-    return `${topControlBarHtml}${healthAndCircuitHtml}${lockBannerHtml}${autonomyHintHtml}${topNoticeHtml}<div class="ml-org-empty-wrap"><div class="ml-org-empty-card"><div class="ml-org-empty-icon" aria-hidden="true">✦</div><h3>${ht('org.emptyTitle')}</h3><p>${ht('org.emptyDesc')}</p><div class="ml-org-empty-actions">${btn(`data-run-dream="rule"${dis}`, ht('circuit.runRuleDream'))}${btn(`data-dream-helium="1"${dis}`, ht('org.emptyAiRun'), 'ml-btn-primary ml-btn-sm')}</div></div></div>`;
+    return `${topControlBarHtml}${scoreboardHtml}${healthAndCircuitHtml}${lockBannerHtml}${autonomyHintHtml}${topNoticeHtml}<div class="ml-org-empty-wrap"><div class="ml-org-empty-card"><div class="ml-org-empty-icon" aria-hidden="true">✦</div><h3>${ht('org.emptyTitle')}</h3><p>${ht('org.emptyDesc')}</p><div class="ml-org-empty-actions">${btn(`data-run-dream="rule"${dis}`, ht('circuit.runRuleDream'))}${btn(`data-dream-helium="1"${dis}`, ht('org.emptyAiRun'), 'ml-btn-primary ml-btn-sm')}</div></div></div>`;
   }
 
   const filteredRuns = filterDreamHistoryRuns(state.dreamHistory, state.organizeRunFilter);
@@ -317,7 +328,7 @@ export function renderOrganizeView(): string {
           })
           .join('');
 
-  return `${topControlBarHtml}${healthAndCircuitHtml}${lockBannerHtml}${autonomyHintHtml}<div class="ml-org-split ${
+  return `${topControlBarHtml}${scoreboardHtml}${healthAndCircuitHtml}${lockBannerHtml}${autonomyHintHtml}<div class="ml-org-split ${
     state.organizeMobileDetailOpen ? 'is-mobile-detail' : ''
   }"><aside class="ml-org-left"><div class="ml-org-left-head"><span class="ml-org-left-title">${ht('org.runsTitle', { count: filteredRuns.length })}</span><div class="ml-org-seg">${filterSegHtml}</div></div><div class="ml-org-run-list">${runListHtml}</div></aside><section class="ml-org-right">${renderOrganizeDetailPaneHtml(selectedRun)}</section></div>`;
 }

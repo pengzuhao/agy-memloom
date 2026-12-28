@@ -57,6 +57,7 @@ import type {
   TimelineMilestoneFilter,
   TriageLlmConfig,
   VaultHealthStats,
+  VaultScoreboard,
   WikiDuplicatePreview,
   WikiHandbookPayload,
   WikiPageRef,
@@ -224,6 +225,13 @@ export interface AppState {
   dreamRunDetailLoadingId: string | null;
   dreamRunDetailError: string | null;
   dreamUndoBusyKey: string | null;
+
+  // Scoreboard audit console (Plan B)
+  scoreboard: VaultScoreboard | null;
+  scoreboardTab: 'deductions' | 'waste' | 'top';
+  scoreboardScopeFilter: string;
+  scoreboardEvalBusy: boolean;
+  scoreboardActionBusyKey: string | null;
 
   // Observational Memory panel (in Settings -> Diagnostics)
   observationalSessions: ObservationalSessionSummary[];
@@ -465,6 +473,12 @@ export const state: AppState = {
   dreamRunDetailLoadingId: null,
   dreamRunDetailError: null,
   dreamUndoBusyKey: null,
+
+  scoreboard: null,
+  scoreboardTab: 'deductions',
+  scoreboardScopeFilter: 'all',
+  scoreboardEvalBusy: false,
+  scoreboardActionBusyKey: null,
 
   observationalSessions: [],
   omSessionId: 'debug-k8s-oom-demo',
