@@ -361,7 +361,7 @@ function buildAutoDreamPrompt(model, lockId, agentCfg, allowedMemoryIds, semanti
     '   - ⑦ 碎片聚合与免疫保护：合并同主题碎片；严禁自动过期或静默归档 `pinned: true` 以及 `rule` / `preference` / `postmortem` 免疫类型。',
     `   - ⑧ 安全硬底线：严禁调用 \`memory_delete\`（仅允许归档/驳回）；严格控制在 <= ${agentCfg.maxItemsPerRun} 条 / 预估 <= ${agentCfg.maxEstimatedTokensPerRun} Tokens。`,
     '3. 统计精确指标（addedCount、mergedCount、supersededCount、archivedCount、titlesCleanedCount、toolCalls、estimatedInputTokens、estimatedOutputTokens、estimatedTotalTokens）与结构化 `changes` 数组（每项含 kind、scope、targetId/sourceId/oldId/newId、beforeTitle、afterTitle、reason）。',
-    `4. 调用 memory_dream({ force: true, stage: "agent", ${allowedIdsArg}compileWiki: true, maxBatchSize: ${agentCfg.maxItemsPerRun}, lockId: "${lockId}", externalReport: { mode: "helium", model: "${model}", trigger: "auto", addedCount, mergedCount, supersededCount, archivedCount, titlesCleanedCount, estimatedInputTokens, estimatedOutputTokens, estimatedTotalTokens, toolCalls, summary, changes } }) 重建 <=200 行 / <=4.5KB 的 MEMORY.md 与保留 anchors 的 wiki/*.md（自动校验失败则回滚快照），写入审计账本并释放锁。`,
+    `4. 调用 memory_dream({ force: true, stage: "agent", ${allowedIdsArg}compileWiki: true, maxBatchSize: ${agentCfg.maxItemsPerRun}, lockId: "${lockId}", externalReport: { mode: "helium", model: "${model}", trigger: "auto", addedCount, mergedCount, supersededCount, archivedCount, titlesCleanedCount, estimatedInputTokens, estimatedOutputTokens, estimatedTotalTokens, toolCalls, summary, changes } }) 重建 <=200 行 / <=4.5KB 的 MEMORY.md 与保留 anchors 的 wiki/*.md（自动校验失败则回滚快照），写入 dream-history.json 及 dream-runs/<runId>.json 审计账本并释放锁。`,
     '5. 输出简洁中文汇总报告，必须包含【整理结果】（含 Inbox 自主分拣与 needs_review 真冲突保留项）与【估算 Token 消耗（输入 / 输出 / 合计 + 工具调用次数）】，禁止使用 Mermaid 代码块。',
   ].join('\n');
 }
