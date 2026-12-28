@@ -69,9 +69,10 @@ export function registerAppOpsTools(
             args.mergeDuplicates === true ||
             args.autoApplyMerges === true;
           if (!hasRunIntent) {
-            const [stats, dreamState] = await Promise.all([
+            const [stats, dreamState, scoreboard] = await Promise.all([
               engine.stats(),
               loadDreamStateSummary(engine),
+              engine.getScoreboard(),
             ]);
             return appResult('Reset Stage 2 Agent Dream circuit breaker.', {
               ok: true,
@@ -82,6 +83,7 @@ export function registerAppOpsTools(
               switches: stats.switches,
               zeroTokenMode: stats.zeroTokenMode,
               health: stats.health,
+              scoreboard,
             });
           }
         }
@@ -102,7 +104,7 @@ export function registerAppOpsTools(
           useLlm: args.useLlm,
           maxIndexLines: args.maxIndexLines,
         });
-        const [memoryMd, wikiPages, stats, wikiHandbook, dreamState, dreamHistory, dreamLock] =
+        const [memoryMd, wikiPages, stats, wikiHandbook, dreamState, dreamHistory, dreamLock, scoreboard] =
           await Promise.all([
             engine.readMemoryMd(),
             engine.listWikiPages(),
@@ -111,6 +113,7 @@ export function registerAppOpsTools(
             loadDreamStateSummary(engine),
             engine.getDreamHistory(30),
             engine.getDreamLock(),
+            engine.getScoreboard(),
           ]);
         const scopeNames = Object.keys(stats.scopes);
         const clusterCount =
@@ -126,6 +129,7 @@ export function registerAppOpsTools(
           switches: stats.switches,
           zeroTokenMode: stats.zeroTokenMode,
           health: stats.health,
+          scoreboard,
           hooksConfig: engine.getHooksConfig(),
           autoDreamConfig: engine.getAutoDreamConfig(),
           memoryMd,
@@ -904,7 +908,7 @@ export function registerAppOpsTools(
         const registeredTools = (
           server as unknown as { _registeredTools?: Record<string, unknown> }
         )._registeredTools;
-        const toolsCount = registeredTools ? Object.keys(registeredTools).length : 51;
+        const toolsCount = registeredTools ? Object.keys(registeredTools).length : 54;
         const durationMs = Math.max(0, Date.now() - started);
         const restartedAt = new Date().toISOString();
         const payload: AppRestartServerPayload = {
@@ -940,6 +944,113 @@ export function registerAppOpsTools(
           JSON.stringify(payload),
           payload as unknown as Record<string, unknown>
         );
+      }
+    }
+  );
+
+  // app_get_scoreboard
+  server.registerTool(
+    'app_get_scoreboard',
+    {
+      title: 'App Get Vault Scoreboard',
+      description:
+        'Compute the live 4-dimension engineering audit scoreboard (cleanliness, trust, activity, efficiency), real 30-day prefetch telemetry, latest Golden Set eval, and actionable deductions/waste/ace lists.',
+      inputSchema: {},
+      _meta: APP_ONLY_META,
+    },
+    async () => {
+      try {
+        const scoreboard = await engine.getScoreboard();
+        return appResult(
+          `Scoreboard: ${scoreboard.totalScore}/100 (adoption ${scoreboard.prefetch.adoptionRate}%, abstain ${scoreboard.prefetch.abstainRate}%).`,
+          { scoreboard }
+        );
+      } catch (err: unknown) {
+        return errorText(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+
+  // app_run_golden_eval
+  server.registerTool(
+    'app_run_golden_eval',
+    {
+      title: 'App Run Golden Set Evaluation',
+      description:
+        'Execute scripts/run-eval.mjs --json to refresh offline Recall@3, MRR, anchor hit, and cross-scope zero-leak benchmarks, saving .memloom/eval-latest.json.',
+      inputSchema: {},
+      _meta: APP_ONLY_META,
+    },
+    async () => {
+      try {
+        const goldenEval = await engine.runGoldenEval();
+        const scoreboard = await engine.getScoreboard();
+        return appResult(
+          goldenEval.available
+            ? `Golden eval complete: Recall@3 ${goldenEval.recallAt3 ?? 0}%, MRR ${goldenEval.mrr ?? 0}.`
+            : 'Golden eval completed without benchmark metrics.',
+          {
+            ok: goldenEval.available,
+            goldenEval,
+            scoreboard,
+          }
+        );
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        try {
+          const scoreboard = await engine.getScoreboard();
+          return appResult(`Golden eval failed: ${message}`, {
+            ok: false,
+            error: message,
+            goldenEval: scoreboard.goldenEval,
+            scoreboard,
+          });
+        } catch {
+          return errorText(message);
+        }
+      }
+    }
+  );
+
+  // app_apply_scoreboard_action
+  server.registerTool(
+    'app_apply_scoreboard_action',
+    {
+      title: 'App Apply Scoreboard Remediation Action',
+      description:
+        'Execute a 1-click scoreboard remediation action (compress_memory_md, flag_stale_90d, bound_waste, enrich_keywords, review_conflicts, reset_circuit, pin, unpin, archive, or bound_single) and return the refreshed scoreboard.',
+      inputSchema: {
+        actionKind: z.enum([
+          'compress_memory_md',
+          'flag_stale_90d',
+          'bound_waste',
+          'enrich_keywords',
+          'review_conflicts',
+          'reset_circuit',
+          'pin',
+          'unpin',
+          'archive',
+          'bound_single',
+        ]),
+        memoryId: z.string().min(1).optional(),
+        memoryIds: z.array(z.string().min(1)).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const res = await engine.applyScoreboardAction({
+          actionKind: args.actionKind,
+          memoryId: args.memoryId,
+          memoryIds: args.memoryIds,
+        });
+        return appResult(res.message, {
+          ok: res.ok,
+          message: res.message,
+          scoreboard: res.scoreboard,
+        });
+      } catch (err: unknown) {
+        return errorText(err instanceof Error ? err.message : String(err));
       }
     }
   );

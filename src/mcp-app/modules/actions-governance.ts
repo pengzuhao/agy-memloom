@@ -330,6 +330,9 @@ export async function runDream(
     if (data.health) {
       state.health = data.health;
     }
+    if (data.scoreboard !== undefined) {
+      state.scoreboard = data.scoreboard ?? null;
+    }
     if (Array.isArray(data.dreamHistory)) {
       state.dreamHistory = data.dreamHistory;
       if (!dryRun && data.dreamHistory.length > 0) {
@@ -399,6 +402,7 @@ export async function resetDreamCircuit(): Promise<void> {
     if (res.dreamState) state.dreamState = res.dreamState;
     if (res.stats) state.stats = res.stats;
     if (res.health) state.health = res.health;
+    if (res.scoreboard !== undefined) state.scoreboard = res.scoreboard ?? null;
     if (res.switches) state.switches = res.switches;
     if (typeof res.zeroTokenMode === 'boolean') state.zeroTokenMode = res.zeroTokenMode;
     showToast(tr('circuit.resetToast'));

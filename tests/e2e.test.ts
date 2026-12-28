@@ -2399,7 +2399,7 @@ describe('MemLoom End-to-End Verification', () => {
         expect(entrypoints.some((e: any) => e.type === 'global')).toBe(true);
 
         const appOnlyTools = tools.filter((t) => t.name.startsWith('app_'));
-        expect(appOnlyTools.length).toBe(34);
+        expect(appOnlyTools.length).toBe(37);
         expect(appOnlyTools.map((t) => t.name)).toContain('app_set_ui_language');
         expect(appOnlyTools.map((t) => t.name)).toContain('app_get_graph');
         expect(appOnlyTools.map((t) => t.name)).toContain('app_restart_server');

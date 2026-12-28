@@ -534,7 +534,7 @@ describe('Wave 2 Split MCP Server — New Model Tools (memory_timeline, memory_f
 
     try {
       const { tools } = await client.listTools();
-      expect(tools.length).toBe(51);
+      expect(tools.length).toBe(54);
 
       const modelTools = tools
         .filter((t) => {
@@ -547,7 +547,7 @@ describe('Wave 2 Split MCP Server — New Model Tools (memory_timeline, memory_f
       expect(modelTools).toContain('memory_flag_review');
 
       const appTools = tools.filter((t) => t.name.startsWith('app_'));
-      expect(appTools.length).toBe(34);
+      expect(appTools.length).toBe(37);
 
       const { resources } = await client.listResources();
       expect(resources.map((r) => r.uri).sort()).toEqual([

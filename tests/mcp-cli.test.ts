@@ -242,7 +242,10 @@ describe('MCP Server v2.1 tools and resources', () => {
       ]);
 
       const appOnlyTools = tools.filter((t) => t.name.startsWith('app_'));
-      expect(appOnlyTools.length).toBe(34);
+      expect(appOnlyTools.length).toBe(37);
+      expect(appOnlyTools.map((t) => t.name)).toContain('app_get_scoreboard');
+      expect(appOnlyTools.map((t) => t.name)).toContain('app_run_golden_eval');
+      expect(appOnlyTools.map((t) => t.name)).toContain('app_apply_scoreboard_action');
       expect(appOnlyTools.map((t) => t.name)).toContain('app_restart_server');
       expect(appOnlyTools.map((t) => t.name)).toContain('app_save_wiki_doc');
       expect(appOnlyTools.map((t) => t.name)).toContain('app_analyze_inbox');
@@ -351,7 +354,10 @@ describe('MCP Server v2.1 tools and resources', () => {
       ]);
 
       const appTools = tools.filter((t) => t.name.startsWith('app_'));
-      expect(appTools.length).toBe(34);
+      expect(appTools.length).toBe(37);
+      expect(appTools.map((t) => t.name)).toContain('app_get_scoreboard');
+      expect(appTools.map((t) => t.name)).toContain('app_run_golden_eval');
+      expect(appTools.map((t) => t.name)).toContain('app_apply_scoreboard_action');
       expect(appTools.map((t) => t.name)).toContain('app_restart_server');
       expect(appTools.map((t) => t.name)).toContain('app_save_wiki_doc');
       expect(appTools.map((t) => t.name)).toContain('app_analyze_inbox');

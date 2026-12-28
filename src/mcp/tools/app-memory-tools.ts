@@ -131,6 +131,7 @@ export function registerAppMemoryTools(
           dreamLock,
           observationalSessions,
           runtime,
+          scoreboard,
         ] = await Promise.all([
           engine.stats(),
           engine.getIndexCatalog({ limit }),
@@ -145,6 +146,7 @@ export function registerAppMemoryTools(
           engine.getDreamLock(),
           listObservationalSessionSummaries(engine),
           getRuntimeInfo(),
+          engine.getScoreboard(),
         ]);
 
         const scopeNames = Object.keys(stats.scopes);
@@ -177,6 +179,7 @@ export function registerAppMemoryTools(
           zeroTokenMode: stats.zeroTokenMode,
           dreamCircuit: stats.dreamCircuit,
           health: stats.health,
+          scoreboard,
           runtime,
           stats,
           recentMemories: catalog.map((item) => {

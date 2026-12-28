@@ -501,7 +501,7 @@ describe('Zero-Drop Atomic MCP Supervisor', () => {
         expect(payload.rolledBack).toBe(false);
         expect(payload.pid).toBe(process.pid);
         expect(payload.previousPid).toBe(process.pid);
-        expect(payload.toolsCount).toBe(51);
+        expect(payload.toolsCount).toBe(54);
         expect(payload.durationMs).toBeGreaterThanOrEqual(0);
         expect(Date.parse(payload.restartedAt)).not.toBeNaN();
         if (payload.uiHash) {
