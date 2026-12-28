@@ -229,8 +229,92 @@ const AI_PROGRESS_CHATTER_RULES: ChatterRule[] = [
   { pattern: /如果你决定/, reason: 'AI 待确认客套语' },
   { pattern: /等你决定/, reason: 'AI 待确认客套语' },
   { pattern: /(?:随时说|随时告诉我|随时叫我)/, reason: 'AI 收尾客套语' },
+  { pattern: /<truncated\s+\d+\s+bytes?>|\[\.\.\.\s*truncated/i, reason: '截断日志碎片，无完整结论' },
+  { pattern: /\b\d+\/\d+\s+(?:tests?\s+)?passed\b/i, reason: '一次性测试通过日志' },
+  { pattern: /单元测试.*passed/i, reason: '一次性测试通过日志' },
+  { pattern: /全部测试通过/, reason: '一次性测试通过日志' },
+  { pattern: /仅本地提交.*git\s+push/i, reason: '一次性 Git 提交/推送状态' },
+  { pattern: /仓库\s*\/\s*分支/, reason: '一次性 Git 提交/推送状态' },
   { pattern: /^\s*(?:(?:我|这边|这里)?有个问题|请问|是否需要)/, reason: '未标点提问或确认性对话' },
 ];
+
+const EMPTY_PLATITUDE_RE =
+  /^(?:保持良好习惯|注意代码质量|注意细节|做好测试|记得备份|继续优化|按最佳实践执行|多加注意|及时同步|持续改进|记得检查|注意安全|保持整洁|keep up the good work|follow best practices|be careful|test thoroughly|remember to (?:backup|back up|test)|keep things clean|always test your code|stay vigilant|pay attention to detail)[.!?。！？\s]*$/i;
+
+const NON_OPS_BILINGUAL_GROUPS: Array<{ pattern: RegExp; terms: string[] }> = [
+  { pattern: /\bui\b|界面|视觉|弹窗|侧边栏|组件|面板/i, terms: ['ui', '界面'] },
+  { pattern: /布局|\blayout\b|排版|栅格|居中|对齐|响应式/i, terms: ['layout', '布局'] },
+  { pattern: /交互|\binteraction\b|\bux\b|动效|快捷键|拖拽/i, terms: ['interaction', '交互'] },
+  { pattern: /规范|治理|约定|规则|标准|\bgovernance\b|\bconvention\b|\bspec\b/i, terms: ['governance', '规范'] },
+  { pattern: /工作流|流程|自动化|流水线|\bworkflow\b|\bpipeline\b|\bautomation\b/i, terms: ['workflow', '工作流'] },
+  { pattern: /告警|报警|监控|通知|\balert\b|\bmonitoring\b/i, terms: ['alert', '告警'] },
+  { pattern: /性能|延迟|吞吐|卡顿|\bperformance\b|\blatency\b/i, terms: ['performance', '性能'] },
+  { pattern: /缓存|\bcache\b|\bttl\b|\blru\b/i, terms: ['cache', '缓存'] },
+  { pattern: /权限|鉴权|授权|\brbac\b|\bpermission\b|\bauth\b/i, terms: ['permission', '权限'] },
+  { pattern: /测试|单测|回归|断言|\btest(?:ing)?\b|\bqa\b/i, terms: ['testing', '测试'] },
+  { pattern: /构建|打包|编译|\bbuild\b|\bbundle\b|\bcompile\b/i, terms: ['build', '构建'] },
+  { pattern: /发布|上线|灰度|回滚|\brelease\b|\bdeploy\b|\brollout\b/i, terms: ['release', '发布'] },
+  { pattern: /配置|参数|环境变量|\bconfig\b|\bsetting\b/i, terms: ['config', '配置'] },
+  { pattern: /并发|并行|竞态|线程|\bconcurrency\b|\bparallel\b/i, terms: ['concurrency', '并发'] },
+  { pattern: /锁|死锁|互斥|租约|\block\b|\bmutex\b|\blease\b|\bdeadlock\b/i, terms: ['lock', '锁'] },
+  { pattern: /重试|退避|幂等|\bretry\b|\bbackoff\b|\bidempotent\b/i, terms: ['retry', '重试'] },
+  { pattern: /超时|截止|\btimeout\b|\bdeadline\b/i, terms: ['timeout', '超时'] },
+];
+
+/**
+ * Enrich extracted keywords with cross-scene bilingual ZH/EN pairs for non-ops
+ * Chinese design/workflow/governance/UI/engineering memories (capped at `maxCount`).
+ */
+export function enrichBilingualKeywords(
+  text: string,
+  baseKeywords: string[],
+  maxCount = 8
+): string[] {
+  const uniquePairs: string[] = [];
+  const pairSeen = new Set<string>();
+  for (const group of NON_OPS_BILINGUAL_GROUPS) {
+    if (group.pattern.test(text)) {
+      for (const term of group.terms) {
+        const key = term.toLowerCase();
+        if (!pairSeen.has(key)) {
+          pairSeen.add(key);
+          uniquePairs.push(term);
+        }
+      }
+    }
+  }
+  if (uniquePairs.length === 0) {
+    return baseKeywords.slice(0, maxCount);
+  }
+
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  const add = (raw: string) => {
+    const cleaned = raw.trim();
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(cleaned);
+  };
+
+  // Reserve slots so matched cross-scene bilingual ZH/EN pairs always land in the catalog
+  const reserve = Math.min(uniquePairs.length, Math.max(0, maxCount - 2));
+  const baseLimit = Math.max(0, maxCount - reserve);
+  for (const kw of baseKeywords) {
+    if (merged.length >= baseLimit && !pairSeen.has(kw.toLowerCase())) continue;
+    add(kw);
+  }
+  for (const kw of uniquePairs) {
+    if (merged.length >= maxCount) break;
+    add(kw);
+  }
+  for (const kw of baseKeywords) {
+    if (merged.length >= maxCount) break;
+    add(kw);
+  }
+  return merged.slice(0, maxCount);
+}
 
 const NESTED_QUANTIFIER_RE = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*?]/;
 
@@ -280,7 +364,8 @@ export function compileCustomNoisePatterns(
 }
 
 const REVIEW_HINT_LINE_RE = /^>\s*\*\*Review Hint\*\*.*$/gim;
-const TRUNCATED_MARKER_RE = /<truncated\s+\d+\s+bytes?>/gi;
+const TRUNCATED_MARKER_RE = /(?:<truncated\s+\d+\s+bytes?>|\[\.\.\.\s*truncated[^\]]*\]?)/gi;
+const TRUNCATED_SNIPPET_VETO_RE = /<truncated\s+\d+\s+bytes?>|\[\.\.\.\s*truncated/i;
 const TABLE_SEPARATOR_LINE_RE = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
 
 const TECH_TAG_KEYWORDS: Array<[RegExp, string]> = [
@@ -424,10 +509,15 @@ function stripNoiseForTakeaway(raw: string): string {
   const cleanedLines: string[] = [];
   for (const line of lines) {
     let s = line
-      // Unwrap markdown links [label](target) -> label (unless label itself is a raw path)
+      // Unwrap markdown links [label](target) -> label (unless label itself is a raw path/URI)
       .replace(/!?\[([^\]]*)\]\([^)]*\)/g, (_m, label: string) => {
         const l = (label || '').trim();
-        if (!l || /^(?:\.\.?\/)?(?:memories|sources|wiki|inbox)\/|\.md$/i.test(l)) {
+        if (
+          !l ||
+          /^file:\/\//i.test(l) ||
+          /^[~/]/.test(l) ||
+          /^(?:\.\.?\/)?(?:memories|sources|wiki|inbox)\/|\.md$/i.test(l)
+        ) {
           return '';
         }
         return l;
@@ -441,10 +531,9 @@ function stripNoiseForTakeaway(raw: string): string {
       .replace(/(?:^|\s)(?:\/(?:Users|home|var|tmp|opt|etc|Volumes)\/[^\s,，。;；)）]+)/g, ' ')
       .replace(/(?:^|\s)(?:~\/[^\s,，。;；)）]+)/g, ' ')
       .replace(/(?:^|\s)(?:\.\.?\/)?(?:memories|sources|wiki|inbox)\/[^\s,，。;；)）]+\.md\b/gi, ' ')
-      // Strip markdown formatting syntax
-      .replace(/^#{1,6}\s+/, '')
+      // Strip markdown formatting syntax (loop handles stacked `> - ` prefixes)
+      .replace(/^(?:\s*(?:#{1,6}|>|[-*•]|\d+[.)])\s+)+/, '')
       .replace(/^>\s*/, '')
-      .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/__([^_]+)__/g, '$1')
       .replace(/`([^`]+)`/g, '$1')
@@ -550,18 +639,18 @@ export function detectChatter(
     return { isChatter: true, reason: 'Markdown 汇总表格或分隔符碎片' };
   }
 
-  // `<truncated N bytes>` dump with no concrete takeaway
-  if (TRUNCATED_MARKER_RE.test(combined)) {
-    const clean = stripNoiseForTakeaway(contentWithoutHints);
-    if (clean.length < 24) {
-      return { isChatter: true, reason: '截断日志碎片，无完整结论' };
-    }
+  // Truncated dump veto (non-global regex avoids lastIndex flakiness)
+  if (TRUNCATED_SNIPPET_VETO_RE.test(combined)) {
+    return { isChatter: true, reason: '截断日志碎片，无完整结论' };
   }
 
-  // Pure filler or meaningless punctuation/symbols
+  // Pure filler, empty platitude, or meaningless punctuation/symbols
   const takeaway = stripNoiseForTakeaway(contentWithoutHints || title);
   if (takeaway.length < 8 || PURE_FILLER_PATTERN.test(takeaway)) {
     return { isChatter: true, reason: '无实质内容的简短过程记录' };
+  }
+  if (EMPTY_PLATITUDE_RE.test(takeaway)) {
+    return { isChatter: true, reason: '空泛口号或无具体信息量的套话' };
   }
 
   return { isChatter: false };
@@ -996,6 +1085,14 @@ export class HeuristicDistiller implements Distiller {
         continue;
       }
 
+      // Rule ① source veto: drop truncated snippets immediately at the source
+      if (
+        TRUNCATED_SNIPPET_VETO_RE.test(segment.text) ||
+        TRUNCATED_SNIPPET_VETO_RE.test(cleaned)
+      ) {
+        continue;
+      }
+
       // Filter out subagent prompt boilerplate, transient AI progress chatter, and custom noise patterns
       if (
         detectChatter(
@@ -1026,7 +1123,11 @@ export class HeuristicDistiller implements Distiller {
         doc.tags ?? [],
         doc.connector
       );
-      const keywords = extractBilingualKeywords(safeTitle, safeContent, tags);
+      const baseKeywords = extractBilingualKeywords(safeTitle, safeContent, tags);
+      const keywords = enrichBilingualKeywords(
+        `${safeTitle}\n${safeContent}`,
+        baseKeywords
+      );
       const anchors = extractHardAnchors(safeTitle, safeContent);
       const inferredScope = inferCandidateScope(
         evaluation.type,
@@ -1306,6 +1407,8 @@ function evaluateSegment(
 
 function sanitizeTextForTitle(raw: string): string {
   return stripMarkdownTables(raw)
+    // Strip leading markdown headings, blockquote, bullet/numbered list prefixes
+    .replace(/^(?:\s*(?:#{1,6}|>|[-*•]|\d+[.)])\s+)+/, '')
     // Unwrap [label](file:///...) -> label (or empty if label itself is a raw path/URI)
     .replace(/!?\[([^\]]*)\]\(file:\/\/[^)]*\)/gi, (_m, label: string) => {
       const l = (label || '').trim();
@@ -1314,11 +1417,13 @@ function sanitizeTextForTitle(raw: string): string {
     // Unwrap regular markdown links [label](url) -> label
     .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
     // Remove bare file:// URIs
-    .replace(/\bfile:\/\/[^\s)\]}'"`<>]+/gi, '')
+    .replace(/\bfile:\/\/\S+/gi, '')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/\s*\|\s*/g, ' ')
+    // Strip any stray leading bullet/blockquote prefix exposed after link stripping
+    .replace(/^(?:[-*•>]\s+)+/, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
