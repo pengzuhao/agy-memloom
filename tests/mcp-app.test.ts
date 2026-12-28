@@ -99,7 +99,12 @@ import {
   validateEnvVarName,
   type CommandPaletteAction,
   type MemoryEntryWithPath,
+  type VaultScoreboard,
 } from '../src/mcp-app/types.js';
+import {
+  buildScoreboardActionBusyKey,
+  renderScoreboardAuditConsoleHtml,
+} from '../src/mcp-app/views/scoreboard.js';
 import { renderWebUI } from '../src/server/ui.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1913,5 +1918,246 @@ describe('UX, Race-Guard & Narrow-Pane Audit Regressions', () => {
     expect(previewHtml).toContain('待复核');
     expect(previewHtml).not.toContain('>dead-file-link<');
     expect(previewHtml).toContain('仅展示前 6 条，共 8 条待语义处理');
+  });
+});
+
+describe('Plan B Engineering Audit Scoreboard Console (src/mcp-app/views/scoreboard.ts)', () => {
+  const makeScoreboard = (overrides: Partial<VaultScoreboard> = {}): VaultScoreboard => ({
+    computedAt: '2026-12-28T10:00:00Z',
+    totalScore: 82,
+    deltaFromPrevious: 5,
+    dimensions: [
+      { key: 'cleanliness', score: 25, maxScore: 30, hint: 'MEMORY.md 160/200 行' },
+      { key: 'trust', score: 21, maxScore: 25, hint: '2 条待复核' },
+      { key: 'activity', score: 20, maxScore: 25, hint: '30 天零命中 18%' },
+      { key: 'efficiency', score: 16, maxScore: 20, hint: '采纳率 64.5%' },
+    ],
+    trend: [
+      { ranAt: '2026-12-21T10:00:00Z', label: '12/21', score: 68 },
+      { ranAt: '2026-12-22T10:00:00Z', label: '12/22', score: 71 },
+      { ranAt: '2026-12-23T10:00:00Z', label: '12/23', score: 74 },
+      { ranAt: '2026-12-24T10:00:00Z', label: '12/24', score: 73 },
+      { ranAt: '2026-12-25T10:00:00Z', label: '12/25', score: 77 },
+      { ranAt: '2026-12-26T10:00:00Z', label: '12/26', score: 79 },
+      { ranAt: '2026-12-28T10:00:00Z', label: '12/28', score: 82 },
+    ],
+    goldenEval: {
+      available: true,
+      recallAt3: 92.5,
+      mrr: 0.86,
+      anchorHit: 88.0,
+      crossScopeZeroLeak: 100.0,
+      totalCases: 24,
+      ranAt: '2026-12-28T09:50:00Z',
+    },
+    prefetch: {
+      windowDays: 30,
+      totalRounds: 42,
+      skippedRounds: 10,
+      abstainRate: 23.8,
+      injectedItems: 80,
+      adoptedItems: 52,
+      adoptionRate: 65.0,
+      avgTokensPerInjectedRound: 310,
+      correctedCount: 2,
+      correctionRate: 2.5,
+    },
+    deductions: [
+      {
+        id: 'ded-1',
+        category: 'cleanliness',
+        title: 'MEMORY.md 接近上限',
+        symptom: '当前 192 行，建议压缩低频条目',
+        gain: 5,
+        scope: 'global',
+        actionKind: 'compress_memory_md',
+      },
+      {
+        id: 'ded-2',
+        category: 'efficiency',
+        title: '高频空放条目 <script>alert(1)</script>',
+        symptom: '注入 12 次仅展开 0 次',
+        gain: 4,
+        scope: 'project:memloom',
+        actionKind: 'bound_waste',
+        memoryIds: ['mem-w1', 'mem-w2'],
+      },
+    ],
+    wasteTop: [
+      {
+        id: 'mem-w1',
+        title: 'Old Redis Config',
+        scope: 'project:memloom',
+        injected: 14,
+        expanded: 0,
+        adoptionRate: 0,
+        pinned: false,
+        needsReview: true,
+      },
+      {
+        id: 'mem-w2',
+        title: 'Global Styling Note',
+        scope: 'global',
+        injected: 9,
+        expanded: 1,
+        adoptionRate: 11,
+        pinned: false,
+        needsReview: false,
+      },
+    ],
+    aceTop: [
+      {
+        id: 'mem-a1',
+        title: 'SQLite FTS5 Rule',
+        scope: 'project:memloom',
+        injected: 20,
+        expanded: 18,
+        adoptionRate: 90,
+        pinned: true,
+        needsReview: false,
+      },
+      {
+        id: 'mem-a2',
+        title: 'PR Review Checklist',
+        scope: 'global',
+        injected: 11,
+        expanded: 8,
+        adoptionRate: 73,
+        pinned: false,
+        needsReview: false,
+      },
+    ],
+    scopes: ['global', 'project:memloom'],
+    ...overrides,
+  });
+
+  const assertSvgMinTextSize12 = (html: string) => {
+    const svgMatch = html.match(/<svg[\s\S]*?<\/svg>/);
+    expect(svgMatch).not.toBeNull();
+    const fontSizes = [...svgMatch![0].matchAll(/font-size="([^"]+)"/g)].map((m) => Number(m[1]));
+    expect(fontSizes.length).toBeGreaterThan(0);
+    for (const fsVal of fontSizes) {
+      expect(fsVal).toBeGreaterThanOrEqual(12);
+    }
+  };
+
+  it('renders total score, 4 weighted dimension bars, golden eval strip, and 7-run SVG sparkline with >=12px labels', () => {
+    const html = renderScoreboardAuditConsoleHtml({
+      scoreboard: makeScoreboard(),
+      activeTab: 'deductions',
+      scopeFilter: 'all',
+      lang: 'zh',
+    });
+
+    expect(html).toContain('ml-sb-top-grid');
+    expect(html).toContain('>82<');
+    expect(html).toContain('+5');
+    expect(html).toContain('data-sb-dim="cleanliness"');
+    expect(html).toContain('data-sb-dim="trust"');
+    expect(html).toContain('data-sb-dim="activity"');
+    expect(html).toContain('data-sb-dim="efficiency"');
+    expect(html).toContain('25 / 30');
+    expect(html).toContain('21 / 25');
+    expect(html).toContain('20 / 25');
+    expect(html).toContain('16 / 20');
+    expect(html).toContain('采纳 65.0%');
+    expect(html).toContain('节流 23.8%');
+    expect(html).toContain('均值 310 tok');
+    expect(html).toContain('92.5%');
+    expect(html).toContain('0.86');
+    expect(html).toContain('88.0%');
+    expect(html).toContain('100.0%');
+    expect(html).toContain('data-sb-eval="1"');
+    expect(html).toContain('重新跑分');
+
+    // SVG multi-point sparkline uses CSS vars and >= 12px text
+    expect(html).toContain('<polyline');
+    expect(html).toContain('var(--accent)');
+    assertSvgMinTextSize12(html);
+
+    // Desktop table + mobile stacked cards + data-sb-action + zero inline handlers + XSS escape
+    expect(html).toContain('ml-sb-table-desktop');
+    expect(html).toContain('ml-sb-table-mobile');
+    expect(html).toContain('data-sb-action="compress_memory_md"');
+    expect(html).toContain('data-sb-action="bound_waste"');
+    expect(html).toContain('data-sb-memory-ids="mem-w1,mem-w2"');
+    expect(html).toContain('data-wiki-select-memory="mem-w1"');
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).not.toMatch(/<[a-z][^>]*\son[a-z]+=/i);
+  });
+
+  it('handles 0-point and 1-point trend sparklines and !goldenEval.available empty state cleanly', () => {
+    const emptyHtml = renderScoreboardAuditConsoleHtml({
+      scoreboard: makeScoreboard({
+        trend: [],
+        goldenEval: { available: false },
+      }),
+      activeTab: 'deductions',
+      scopeFilter: 'all',
+      evalBusy: true,
+      lang: 'en',
+    });
+    expect(emptyHtml).toContain('No trend data yet');
+    expect(emptyHtml).toContain('No offline golden set run yet');
+    expect(emptyHtml).toContain('Evaluating…');
+    expect(emptyHtml).toContain('disabled');
+    expect(emptyHtml).not.toContain('<polyline');
+    assertSvgMinTextSize12(emptyHtml);
+
+    const singleHtml = renderScoreboardAuditConsoleHtml({
+      scoreboard: makeScoreboard({
+        trend: [{ ranAt: '2026-12-28T10:00:00Z', label: '12/28', score: 82 }],
+      }),
+      activeTab: 'deductions',
+      scopeFilter: 'all',
+      lang: 'zh',
+    });
+    expect(singleHtml).toContain('<circle');
+    expect(singleHtml).toContain('当前记录（12/28）');
+    expect(singleHtml).not.toContain('<polyline');
+    assertSvgMinTextSize12(singleHtml);
+  });
+
+  it('filters rows by scope across deductions, waste (bound_single/archive), and top (pin/unpin)', () => {
+    const sb = makeScoreboard();
+
+    const dedScoped = renderScoreboardAuditConsoleHtml({
+      scoreboard: sb,
+      activeTab: 'deductions',
+      scopeFilter: 'project:memloom',
+      lang: 'zh',
+    });
+    expect(dedScoped).toContain('扣分审计 (1)');
+    expect(dedScoped).toContain('高频空放 (1)');
+    expect(dedScoped).toContain('王牌记忆 (1)');
+    expect(dedScoped).not.toContain('MEMORY.md 接近上限');
+    expect(dedScoped).toContain('data-sb-action="bound_waste"');
+
+    const wasteHtml = renderScoreboardAuditConsoleHtml({
+      scoreboard: sb,
+      activeTab: 'waste',
+      scopeFilter: 'project:memloom',
+      actionBusyKey: buildScoreboardActionBusyKey('archive', 'mem-w1'),
+      lang: 'zh',
+    });
+    expect(wasteHtml).toContain('Old Redis Config');
+    expect(wasteHtml).not.toContain('Global Styling Note');
+    expect(wasteHtml).toContain('data-sb-action="bound_single" data-sb-memory-id="mem-w1"');
+    expect(wasteHtml).toContain('data-sb-action="archive" data-sb-memory-id="mem-w1"');
+    expect(wasteHtml).toContain('data-wiki-select-memory="mem-w1"');
+    expect(wasteHtml).toContain('处理中…');
+
+    const topHtml = renderScoreboardAuditConsoleHtml({
+      scoreboard: sb,
+      activeTab: 'top',
+      scopeFilter: 'all',
+      lang: 'zh',
+    });
+    expect(topHtml).toContain('data-sb-action="unpin" data-sb-memory-id="mem-a1"');
+    expect(topHtml).toContain('取消置顶');
+    expect(topHtml).toContain('data-sb-action="pin" data-sb-memory-id="mem-a2"');
+    expect(topHtml).toContain('置顶');
+    expect(topHtml).not.toMatch(/<[a-z][^>]*\son[a-z]+=/i);
   });
 });

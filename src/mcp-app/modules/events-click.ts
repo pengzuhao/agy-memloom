@@ -32,6 +32,7 @@ import {
   syncGraphCanvas,
 } from '../views/graph.js';
 import {
+  applyScoreboardAction,
   askAgentAboutMemory,
   attachMemoryToChat,
   exitLocalGraph,
@@ -47,12 +48,14 @@ import {
   openWikiPage,
   restartServer,
   runConnectorIngest,
+  runGoldenEval,
   runSearch,
   saveActiveWikiDoc,
   selectMemory,
   selectWikiHandbookMemory,
   toggleLanguage,
 } from './actions-data.js';
+import { buildScoreboardActionBusyKey, type ScoreboardTab } from '../views/scoreboard.js';
 import {
   executePaletteAction,
   executePendingInboxConfirm,
@@ -1047,6 +1050,40 @@ function handleWikiAndDreamClick(d: DOMStringMap): boolean {
     if (runId) {
       void undoDreamChange(runId, d.undoDreamChange);
     }
+    return true;
+  }
+
+  if (d.sbTab) {
+    const nextTab = d.sbTab;
+    if (nextTab === 'deductions' || nextTab === 'waste' || nextTab === 'top') {
+      state.scoreboardTab = nextTab as ScoreboardTab;
+      uiHooks.render();
+    }
+    return true;
+  }
+
+  if (d.sbScope !== undefined) {
+    state.scoreboardScopeFilter = d.sbScope || 'all';
+    uiHooks.render();
+    return true;
+  }
+
+  if (d.sbEval) {
+    void runGoldenEval();
+    return true;
+  }
+
+  if (d.sbAction) {
+    const actionKind = d.sbAction;
+    const memoryId = d.sbMemoryId?.trim() || undefined;
+    const memoryIds = d.sbMemoryIds
+      ? d.sbMemoryIds
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined;
+    const busyKey = buildScoreboardActionBusyKey(actionKind, memoryId, memoryIds);
+    void applyScoreboardAction({ actionKind, memoryId, memoryIds, busyKey });
     return true;
   }
 

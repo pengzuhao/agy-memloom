@@ -21,8 +21,11 @@ import {
   type AppIngestPayload,
   type AppReadWikiPayload,
   type AppRestartServerPayload,
+  type AppRunGoldenEvalPayload,
   type AppRuntimeInfo,
   type AppSaveWikiDocPayload,
+  type AppScoreboardActionPayload,
+  type AppScoreboardPayload,
   type AppSearchPayload,
   type AppSetUiLanguagePayload,
   type DreamLockLike,
@@ -178,6 +181,9 @@ export async function loadBootstrap(probeOllama = true): Promise<void> {
       state.vaultPath = data.vaultPath ?? state.vaultPath;
       state.stats = data.stats ?? state.stats;
       state.health = data.health ?? data.stats?.health ?? state.health;
+      if (data.scoreboard !== undefined) {
+        state.scoreboard = data.scoreboard ?? null;
+      }
       state.switches = data.switches ?? data.stats?.switches ?? state.switches;
       state.zeroTokenMode = Boolean(
         data.zeroTokenMode ??
@@ -1030,6 +1036,86 @@ export async function restartServer(): Promise<void> {
     showToast(text, true);
   } finally {
     state.restartBusy = false;
+    uiHooks.render();
+  }
+}
+
+export async function refreshScoreboard(): Promise<void> {
+  try {
+    const res = await callTool<AppScoreboardPayload>('app_get_scoreboard', {});
+    if (res?.scoreboard) {
+      state.scoreboard = res.scoreboard;
+      if (
+        state.scoreboardScopeFilter !== 'all' &&
+        !res.scoreboard.scopes.includes(state.scoreboardScopeFilter)
+      ) {
+        state.scoreboardScopeFilter = 'all';
+      }
+      uiHooks.render();
+    }
+  } catch {
+    // Non-fatal fallback; keep existing scoreboard snapshot if available
+  }
+}
+
+export async function runGoldenEval(): Promise<void> {
+  if (state.scoreboardEvalBusy) return;
+  state.scoreboardEvalBusy = true;
+  uiHooks.render();
+  try {
+    const res = await callTool<AppRunGoldenEvalPayload>('app_run_golden_eval', {});
+    if (res?.scoreboard) {
+      state.scoreboard = res.scoreboard;
+    }
+    if (res?.ok) {
+      const ev = res.goldenEval ?? res.scoreboard?.goldenEval;
+      showToast(
+        tr('sb.evalDoneToast', {
+          recall: typeof ev?.recallAt3 === 'number' ? ev.recallAt3.toFixed(1) : '—',
+          mrr: typeof ev?.mrr === 'number' ? ev.mrr.toFixed(2) : '—',
+        })
+      );
+    } else {
+      showToast(tr('sb.evalFailToast', { error: res?.error || 'unknown error' }), true);
+    }
+  } catch (err: unknown) {
+    showToast(tr('sb.evalFailToast', { error: errMsg(err) }), true);
+  } finally {
+    state.scoreboardEvalBusy = false;
+    uiHooks.render();
+  }
+}
+
+export async function applyScoreboardAction(params: {
+  actionKind: string;
+  memoryId?: string;
+  memoryIds?: string[];
+  busyKey: string;
+}): Promise<void> {
+  if (!params.actionKind || state.scoreboardActionBusyKey) return;
+  state.scoreboardActionBusyKey = params.busyKey;
+  uiHooks.render();
+  try {
+    const args: Record<string, unknown> = { actionKind: params.actionKind };
+    if (params.memoryId) args.memoryId = params.memoryId;
+    if (params.memoryIds && params.memoryIds.length > 0) args.memoryIds = params.memoryIds;
+    const res = await callTool<AppScoreboardActionPayload>('app_apply_scoreboard_action', args);
+    if (res?.scoreboard) {
+      state.scoreboard = res.scoreboard;
+      if (
+        state.scoreboardScopeFilter !== 'all' &&
+        !res.scoreboard.scopes.includes(state.scoreboardScopeFilter)
+      ) {
+        state.scoreboardScopeFilter = 'all';
+      }
+    }
+    showToast(res?.message || tr('sb.actionDoneToast'), res?.ok === false);
+  } catch (err: unknown) {
+    showToast(errMsg(err), true);
+  } finally {
+    if (state.scoreboardActionBusyKey === params.busyKey) {
+      state.scoreboardActionBusyKey = null;
+    }
     uiHooks.render();
   }
 }
