@@ -16,6 +16,7 @@ import {
   formatCompactTokens,
   formatDurationCompact,
   formatKbCompact,
+  localizeDreamSummary,
   renderDreamLockBannerHtml,
   renderDreamReportCardHtml,
   renderHealthAndCircuitStripHtml,
@@ -37,6 +38,9 @@ export function renderAutoDreamProgressPillHtml(): string {
 }
 
 export function renderAutoDreamToggleBtnHtml(): string {
+  if (state.zeroTokenMode) {
+    return `<button type="button" class="ml-btn ml-btn-sm ml-zero-token-pill" disabled aria-pressed="false" title="${at('dream.zeroTokenToggleTooltip')}"><span class="ml-dot-off" aria-hidden="true"></span><span>${escapeHtml(tr('dream.zeroTokenToggleLabel'))}</span></button>`;
+  }
   const autoEnabled = state.autoDreamConfig.enabled !== false;
   const autoDot = autoEnabled
     ? `<span class="ml-dot-ok" aria-hidden="true"></span>`
@@ -65,6 +69,14 @@ export function renderDreamHeliumNoticeHtml(): string {
   return `<div class="ml-dream-report-card" id="ml-dream-report-card"><div class="ml-dream-helium-inline" role="status"><span>${escapeHtml(state.dreamHeliumNotice)}</span><button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" data-dismiss-dream-report="1" aria-label="${escapeAttr(t(state.lang, 'dream.dismissReport'))}">×</button></div></div>`;
 }
 
+export function renderOrganizeTriggerBadge(
+  trigger: DreamRunRecordLike['trigger']
+): string {
+  const trigCls = trigger === 'auto' ? 'is-ok' : 'is-muted';
+  const trigKey: I18nKey = trigger === 'auto' ? 'org.trigger.auto' : 'org.trigger.manual';
+  return `<span class="ml-org-tag ${trigCls}">${ht(trigKey)}</span>`;
+}
+
 export function renderOrganizeModeTriggerBadges(
   mode: DreamRunRecordLike['mode'],
   trigger: DreamRunRecordLike['trigger']
@@ -81,9 +93,7 @@ export function renderOrganizeModeTriggerBadges(
       : mode === 'triage'
         ? 'org.mode.triage'
         : 'org.mode.rule';
-  const trigCls = trigger === 'auto' ? 'is-ok' : 'is-muted';
-  const trigKey: I18nKey = trigger === 'auto' ? 'org.trigger.auto' : 'org.trigger.manual';
-  return `<span class="ml-org-tag ${modeCls}">${ht(modeKey)}</span><span class="ml-org-tag ${trigCls}">${ht(trigKey)}</span>`;
+  return `<span class="ml-org-tag ${modeCls}">${ht(modeKey)}</span>${renderOrganizeTriggerBadge(trigger)}`;
 }
 
 export function renderOrganizeCompareStripHtml(detail: DreamAuditRunDetailLike): string {
@@ -186,7 +196,7 @@ export function renderOrganizeDetailPaneHtml(selectedRun: DreamRunRecordLike | n
     ? `<div class="ml-org-fallback-notice">${ht('org.fallbackNotice')}</div>`
     : '';
 
-  return `${mobileBackHtml}${previewBannerHtml}<div class="ml-org-hero"><div class="ml-org-hero-main"><div class="ml-org-hero-title"><span>${escapeHtml(heroTitle)}</span>${renderOrganizeModeTriggerBadges(detail.mode, detail.trigger)}</div><div class="ml-org-hero-sub">${escapeHtml(timeLabel)}${detail.summary?.trim() ? ` · ${escapeHtml(detail.summary.trim())}` : ''}</div></div><button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" data-org-copy-report="${escapeAttr(detail.runId)}">${ht('org.copyReport')}</button></div>${fallbackHtml}${renderOrganizeCompareStripHtml(detail)}<div class="ml-org-filter-bar"><div class="ml-org-pill-tabs">${filterTabs
+  return `${mobileBackHtml}${previewBannerHtml}<div class="ml-org-hero"><div class="ml-org-hero-main"><div class="ml-org-hero-title"><span>${escapeHtml(heroTitle)}</span>${renderOrganizeTriggerBadge(detail.trigger)}</div><div class="ml-org-hero-sub">${escapeHtml(timeLabel)}${detail.summary?.trim() ? ` · ${escapeHtml(localizeDreamSummary(detail.summary.trim(), state.lang))}` : ''}</div></div><button type="button" class="ml-btn ml-btn-ghost ml-btn-sm" data-org-copy-report="${escapeAttr(detail.runId)}">${ht('org.copyReport')}</button></div>${fallbackHtml}${renderOrganizeCompareStripHtml(detail)}<div class="ml-org-filter-bar"><div class="ml-org-pill-tabs">${filterTabs
     .map(
       ([k, labelKey, cnt]) => `<button type="button" class="ml-org-pill-tab ${
         state.organizeDetailFilter === k ? 'is-active' : ''
@@ -219,6 +229,7 @@ export function renderOrganizeView(): string {
         scopeFilter: state.scoreboardScopeFilter,
         evalBusy: state.scoreboardEvalBusy,
         actionBusyKey: state.scoreboardActionBusyKey,
+        pendingInboxCount: state.stats?.inbox ?? state.inboxItems.length,
         lang: state.lang,
       })
     : '';

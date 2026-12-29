@@ -3191,6 +3191,10 @@ export class MemLoomEngine {
           type: item.type,
           scope: item.scope,
           tags: item.tags,
+          needsReview: item.needsReview,
+          reviewKind: item.reviewKind,
+          reviewReason: item.reviewReason,
+          lintWarnings: item.lintWarnings,
           confidence: item.confidence,
           createdAt: item.createdAt,
           updatedAt: item.updatedAt,
@@ -3211,12 +3215,28 @@ export class MemLoomEngine {
       }
     );
 
+    const inboxById = new Map(enrichedPairs.map((p) => [p.item.id, p.item]));
     const evaluated: EvaluatedInboxItem[] = enrichedPairs.map(
-      ({ item, similar }) => ({
-        ...item,
-        similar,
-        triage: batchRes.evaluations.get(item.id)!,
-      })
+      ({ item, similar }) => {
+        const batchSimilar = batchRes.effectiveSimilar?.get(item.id);
+        let mergedSimilar: EvaluatedInboxSimilar | null = similar;
+        if (batchSimilar && (!similar || batchSimilar.id !== similar.id)) {
+          const refItem = inboxById.get(batchSimilar.id);
+          mergedSimilar = {
+            id: batchSimilar.id,
+            title: batchSimilar.title,
+            scope: refItem?.scope ?? item.scope,
+            type: refItem?.type ?? item.type,
+            similarity: batchSimilar.similarity,
+            reason: batchSimilar.reason,
+          };
+        }
+        return {
+          ...item,
+          similar: mergedSimilar,
+          triage: batchRes.evaluations.get(item.id)!,
+        };
+      }
     );
 
     return {

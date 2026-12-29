@@ -213,6 +213,7 @@ export class Observer {
   private async observeWithLlm(
     messages: ConversationMessage[]
   ): Promise<ObservationItem[] | null> {
+    if (isZeroTokenModeEnabled()) return null;
     const llm = this.llm;
     if (!llm) return null;
 

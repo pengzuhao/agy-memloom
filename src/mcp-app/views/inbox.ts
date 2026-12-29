@@ -22,7 +22,9 @@ import {
 import {
   countInboxRecommendations,
   filterAndSortInboxByRecTab,
+  formatReviewReason,
   hasHighConfidenceSimilar,
+  localizeLintWarning,
   renderInboxEmptyStateHtml,
   resolveInboxRecommendation,
   resolveInboxScore,
@@ -58,11 +60,24 @@ export function renderScoreBadge(item: AppInboxItem, includeRecLabel = false): s
   return `<span class="ml-score-pill is-${rec}">${escapeHtml(prefix + scoreText)}</span>`;
 }
 
+export function hasInboxHygieneDefect(item: AppInboxItem): boolean {
+  return (
+    (item.needsReview === true && item.reviewKind === 'hygiene') ||
+    (Array.isArray(item.lintWarnings) && item.lintWarnings.length > 0)
+  );
+}
+
+export function renderHygieneWarningChips(item: AppInboxItem): string {
+  if (!hasInboxHygieneDefect(item)) return '';
+  return `<span class="ml-gov-pill is-review">${ht('inbox.hygieneBadge')}</span>`;
+}
+
 export function renderReasonTagChips(item: AppInboxItem): string {
   const rec = resolveInboxRecommendation(item);
   const tags: InboxReasonTag[] = item.triage?.reasonTags ?? [];
-  if (tags.length === 0) return '';
-  return `<div class="ml-reason-tags">${tags
+  const hygieneChip = renderHygieneWarningChips(item);
+  if (tags.length === 0 && !hygieneChip) return '';
+  return `<div class="ml-reason-tags">${hygieneChip}${tags
     .slice(0, 3)
     .map(
       (tag) => `<span class="ml-reason-tag is-${rec}">${escapeHtml(getReasonTagLabel(state.lang, tag))}</span>`
@@ -101,7 +116,28 @@ export function renderInboxListHtml(activeTab: 'keep' | 'discard'): string {
     const eid = escapeAttr(active.id);
     const isEditing = state.inboxEditingId === active.id;
     const showDup = hasHighConfidenceSimilar(active);
+    const isBatchDup = active.similar?.reason === '批内近重复候选';
+    const hasBatchPrimaryInInbox = Boolean(
+      isBatchDup &&
+        active.similar?.id &&
+        state.inboxItems.some((it) => it.id === active.similar!.id)
+    );
+    const isDiscardRec = resolveInboxRecommendation(active) === 'discard';
     const dupPct = active.similar ? Math.round(active.similar.similarity * 100) : 0;
+    const hygieneDefect = hasInboxHygieneDefect(active);
+    const lintWarnings = Array.isArray(active.lintWarnings)
+      ? active.lintWarnings
+          .map((w) => localizeLintWarning(w, state.lang))
+          .filter(Boolean)
+      : [];
+    const hygieneDetailHtml = hygieneDefect
+      ? `<div class="ml-gov-review-banner"><div><strong>${ht('inbox.hygieneBannerTitle')}</strong><div style="margin-top:2px;color:var(--t2);">${escapeHtml(
+          lintWarnings.length > 0
+            ? lintWarnings.join(' · ')
+            : formatReviewReason(active.reviewReason, state.lang) ||
+                tr('inbox.hygieneBannerFallback')
+        )}</div></div></div>`
+      : '';
     const topicLabel = active.clusterLabel || active.scope;
     const sourceLabel = active.source
       ? `${tr('inbox.fromSource', { connector: active.source.connector })} · ${formatRelativeTime(active.updatedAt, state.lang)}`
@@ -113,17 +149,37 @@ export function renderInboxListHtml(activeTab: 'keep' | 'discard'): string {
 
     previewHtml = isEditing
       ? `<div class="ml-editorial-wrap"><div class="ml-detail-header"><div class="ml-detail-title-row"><h2 class="ml-detail-title">${ht('detail.editHeading')}</h2>${btn('data-inbox-cancel-edit="1"', ht('detail.cancel'), 'ml-btn-ghost ml-btn-sm')}</div></div>${renderInboxEditForm(active)}</div>`
-      : `<div class="ml-editorial-wrap"><div class="ml-detail-header"><div class="ml-meta-strip" style="margin-bottom:6px;">${renderScoreBadge(active, true)}<span class="ml-chip">${renderTypeDot(active.type)}${escapeHtml(getTypeLabel(state.lang, active.type))}</span><span>${escapeHtml(topicLabel)}</span><span class="ml-dot">·</span><span>${escapeHtml(sourceLabel)}</span></div><div class="ml-detail-title-row"><div style="display:flex;align-items:center;gap:8px;min-width:0;">${btn('data-inbox-back="1"', ht('detail.back'), 'ml-btn-ghost ml-btn-sm ml-back-btn')}<h2 class="ml-detail-title">${escapeHtml(active.title)}</h2></div><div class="ml-action-bar" style="flex-shrink:0;">${btn(`data-inbox-action="approve" data-inbox-id="${eid}"${dis}`, ht('inbox.keepToVault'), 'ml-btn-primary ml-btn-sm')}${
+      : `<div class="ml-editorial-wrap"><div class="ml-detail-header"><div class="ml-meta-strip" style="margin-bottom:6px;">${renderScoreBadge(active, true)}<span class="ml-chip">${renderTypeDot(active.type)}${escapeHtml(getTypeLabel(state.lang, active.type))}</span><span>${escapeHtml(topicLabel)}</span><span class="ml-dot">·</span><span>${escapeHtml(sourceLabel)}</span></div><div class="ml-detail-title-row"><div style="display:flex;align-items:center;gap:8px;min-width:0;">${btn('data-inbox-back="1"', ht('detail.back'), 'ml-btn-ghost ml-btn-sm ml-back-btn')}<h2 class="ml-detail-title">${escapeHtml(active.title)}</h2></div><div class="ml-action-bar" style="flex-shrink:0;">${btn(
+          `data-inbox-action="approve" data-inbox-id="${eid}"${dis}`,
+          ht('inbox.keepToVault'),
+          isDiscardRec ? 'ml-btn-sm' : 'ml-btn-primary ml-btn-sm'
+        )}${
           showDup
             ? btn(`data-inbox-merge="${eid}"${dis}`, ht('inbox.mergeExisting'), 'ml-btn-warn ml-btn-sm')
             : ''
-        }${btn(`data-inbox-edit="${eid}"${dis}`, ht('detail.edit'))}${btn(`data-inbox-action="reject" data-inbox-id="${eid}"${dis}`, ht('inbox.dismiss'), 'ml-btn-danger-ghost ml-btn-sm')}</div></div>${renderReasonTagChips(active)}</div>${
+        }${btn(`data-inbox-edit="${eid}"${dis}`, ht('detail.edit'))}${btn(
+          `data-inbox-action="reject" data-inbox-id="${eid}"${dis}`,
+          ht('inbox.dismiss'),
+          isDiscardRec ? 'ml-btn-danger-solid ml-btn-sm' : 'ml-btn-danger-ghost ml-btn-sm'
+        )}</div></div>${renderReasonTagChips(active)}</div>${hygieneDetailHtml}${
           active.triage?.reason
-            ? `<div class="ml-eval-rationale"><span><strong>${ht('inbox.reasonLabel')}</strong>${escapeHtml(active.triage.reason)}</span><span class="ml-tag">${escapeHtml(itemAnalyzedLabel)}</span></div>`
+            ? `<div class="ml-eval-rationale"><span><strong>${ht('inbox.reasonLabel')}</strong>${escapeHtml(
+                localizeLintWarning(active.triage.reason, state.lang)
+              )}</span><span class="ml-tag">${escapeHtml(itemAnalyzedLabel)}</span></div>`
             : ''
         }${
           showDup && active.similar
-            ? `<div class="ml-dup-box"><div class="ml-dup-box-label"><span>${ht('inbox.dupHighTitle', { pct: dupPct })}</span>${btn(`data-inbox-merge="${eid}"${dis}`, ht('inbox.mergeExisting'))}</div><div class="ml-dup-box-ref">${ht('inbox.dupExistingPrefix')}${escapeHtml(active.similar.title)}</div></div>`
+            ? `<div class="ml-dup-box"><div class="ml-dup-box-label"><span>${ht(isBatchDup ? 'inbox.dupBatchTitle' : 'inbox.dupHighTitle', { pct: dupPct })}</span>${
+                isBatchDup
+                  ? hasBatchPrimaryInInbox
+                    ? btn(
+                        `data-inbox-select="${escapeAttr(active.similar.id)}"`,
+                        ht('inbox.viewBatchPrimary'),
+                        'ml-btn-sm'
+                      )
+                    : ''
+                  : btn(`data-inbox-merge="${eid}"${dis}`, ht('inbox.mergeExisting'))
+              }</div><div class="ml-dup-box-ref">${ht(isBatchDup ? 'inbox.dupBatchPrefix' : 'inbox.dupExistingPrefix')}${escapeHtml(active.similar.title)}</div></div>`
             : ''
         }<div class="ml-md">${renderMdLocalized(active.content)}</div></div>`;
   }
@@ -152,7 +208,10 @@ export function renderInboxView(): string {
     const p = state.inboxPendingConfirm;
     const isApprove = p.action === 'approve';
     const msgKey: I18nKey = isApprove ? 'inbox.confirmKeepSel' : 'inbox.confirmCancelSel';
-    confirmBarHtml = `<div class="ml-inbox-confirm-bar ${isApprove ? 'is-approve' : ''}"><span>${ht(msgKey, { count: p.ids.length })}</span><div class="ml-action-bar">${btn('data-inbox-abort-cancel="1"', ht('detail.cancel'))}${btn(`data-inbox-confirm-cancel="1"${dis}`, ht(isApprove ? 'inbox.confirmKeepBtn' : 'inbox.cancelConfirmBtn'), isApprove ? 'ml-btn-primary ml-btn-sm' : 'ml-btn-danger-solid ml-btn-sm')}</div></div>`;
+    const autoHintHtml = isApprove
+      ? `<span style="color:var(--t2);font-size:11.5px;"> · ${ht('inbox.confirmKeepAutoHint')}</span>`
+      : '';
+    confirmBarHtml = `<div class="ml-inbox-confirm-bar ${isApprove ? 'is-approve' : ''}"><span>${ht(msgKey, { count: p.ids.length })}${autoHintHtml}</span><div class="ml-action-bar">${btn('data-inbox-abort-cancel="1"', ht('detail.cancel'))}${btn(`data-inbox-confirm-cancel="1"${dis}`, ht(isApprove ? 'inbox.confirmKeepBtn' : 'inbox.cancelConfirmBtn'), isApprove ? 'ml-btn-primary ml-btn-sm' : 'ml-btn-danger-solid ml-btn-sm')}</div></div>`;
   }
 
   const contextualActionsHtml =

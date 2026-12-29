@@ -482,7 +482,7 @@ export function createCliProgram(): Command {
         console.log(`  File:  ${entry.filePath}`);
         if (entry.status === 'active' && (entry.trustLevel ?? 'auto') === 'auto') {
           console.log(
-            `  Trust: auto (excluded from default auto-prefetch). To enable auto-prefetch, pass --trust verified or run: memloom approve ${entry.id}`
+            `  Trust: auto (excluded from default auto-prefetch). To enable auto-prefetch, pass --trust verified or run: memloom update ${entry.id} --trust verified`
           );
         }
         if (similar.length > 0) {

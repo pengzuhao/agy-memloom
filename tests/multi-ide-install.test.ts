@@ -408,6 +408,12 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
       vaultDir,
     ]);
 
+    // Strip inherited MEMLOOM_VAULT / MEMLOOM_DIR so hooks read the vaultPath bound
+    // into .memloom-runtime.json during installation.
+    const cleanHookEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanHookEnv.MEMLOOM_VAULT;
+    delete cleanHookEnv.MEMLOOM_DIR;
+
     // 1. Claude Code UserPromptSubmit hook injects additionalContext on relevant query
     const claudeHookPath = path.join(
       targetDir,
@@ -423,6 +429,7 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
         cwd: targetDir,
       }),
       encoding: 'utf8',
+      env: cleanHookEnv,
     });
     const claudeRes = JSON.parse(claudeOut);
     expect(claudeRes.hookSpecificOutput?.hookEventName).toBe('UserPromptSubmit');
@@ -433,6 +440,19 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
       'ERR_SQLITE_BUSY_SNAPSHOT'
     );
 
+    // 1b. Explicit MEMLOOM_VAULT env var takes precedence over .memloom-runtime.json
+    const overrideVaultDir = createTempDir('memloom-hook-override-vault-');
+    const claudeOverrideOut = execFileSync(process.execPath, [claudeHookPath], {
+      input: JSON.stringify({
+        session_id: 'claude-sess-override',
+        prompt: 'How do we fix ERR_SQLITE_BUSY_SNAPSHOT in SQLite WAL mode?',
+        cwd: targetDir,
+      }),
+      encoding: 'utf8',
+      env: { ...cleanHookEnv, MEMLOOM_VAULT: overrideVaultDir },
+    });
+    expect(JSON.parse(claudeOverrideOut)).toEqual({});
+
     // 2. Claude Code UserPromptSubmit abstains cleanly on chitchat
     const claudeChitchatOut = execFileSync(process.execPath, [claudeHookPath], {
       input: JSON.stringify({
@@ -441,6 +461,7 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
         cwd: targetDir,
       }),
       encoding: 'utf8',
+      env: cleanHookEnv,
     });
     expect(JSON.parse(claudeChitchatOut)).toEqual({});
 
@@ -460,6 +481,7 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
         workspace_roots: [targetDir],
       }),
       encoding: 'utf8',
+      env: cleanHookEnv,
     });
     const cursorRes = JSON.parse(cursorOut);
     expect(cursorRes).toEqual({ continue: true });
@@ -478,6 +500,7 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
       {
         input: JSON.stringify({ conversation_id: 'cursor-conv-1' }),
         encoding: 'utf8',
+        env: cleanHookEnv,
       }
     );
     const cursorSessionRes = JSON.parse(cursorSessionOut);
@@ -499,6 +522,7 @@ describe('Multi-IDE First-Class Installer (scripts/install-ide.mjs)', () => {
         stop_hook_active: false,
       }),
       encoding: 'utf8',
+      env: cleanHookEnv,
     });
     expect(JSON.parse(stopOut)).toEqual({});
   });

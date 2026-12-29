@@ -158,9 +158,19 @@ export function renderMemoryDetailContent(opts?: {
           )
           .join('')}</div></div>`
       : '';
+  const effectiveTrust =
+    m.trustLevel === 'untrusted' || m.trustLevel === 'auto' || m.trustLevel === 'verified'
+      ? m.trustLevel
+      : m.status === 'inbox'
+        ? 'auto'
+        : 'verified';
   const verifiedBadgeHtml =
-    !inInspector && m.status === 'active' && m.trustLevel !== 'untrusted'
-      ? `<span style="margin-left:auto;font-size:11.5px;color:var(--status-ok);font-weight:500;">${ht('memories.verifiedRecall')}</span>`
+    !inInspector && m.status === 'active'
+      ? effectiveTrust === 'verified'
+        ? `<span style="margin-left:auto;font-size:11.5px;color:var(--status-ok);font-weight:500;">${ht('memories.verifiedRecall')}</span>`
+        : effectiveTrust === 'auto'
+          ? `<span style="margin-left:auto;font-size:11.5px;color:var(--status-warn);font-weight:500;">${ht('memories.autoRecall')}</span>`
+          : `<span style="margin-left:auto;font-size:11.5px;color:var(--status-danger);font-weight:500;">${ht('memories.untrustedRecall')}</span>`
       : '';
 
   const innerHtml = `<div class="ml-detail-header"><div class="ml-meta-strip" style="margin-bottom:6px;"><span class="ml-chip">${renderTypeDot(m.type)}${escapeHtml(getTypeLabel(state.lang, m.type))}</span><span class="ml-dot">·</span><span class="ml-chip"><span class="ml-dot" style="background:${escapeAttr(clusterColor)};"></span>${escapeHtml(clusterLabel)}</span><span class="ml-dot">·</span><span>${escapeHtml(m.scope)}</span><span class="ml-dot">·</span><span>${escapeHtml(tr('detail.updatedAt', { time: formatRelativeTime(m.updatedAt, state.lang) }))}</span>${m.status !== 'active' ? `<span class="ml-badge is-warn">${escapeHtml(getStatusLabel(state.lang, m.status))}</span>` : ''}${govPillsHtml}</div><div class="ml-detail-title-row"><div style="display:flex;align-items:center;gap:8px;min-width:0;">${

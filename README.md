@@ -119,18 +119,24 @@ memloom serve --port 4317
 | `memloom add <title> --content <text> [--type ...] [--scope ...] [--tags ...] [--valid-from ...] [--trust ...] [--inbox]` | Save a memory (prints similarity/conflict hints if detected) |
 | `memloom get <id> [--track] [--json]` | Fetch full Markdown content and metadata of a memory |
 | `memloom update <id> [--title ...] [--content ...] [--scope ...] [--tags ...] [--status ...] [--json]` | Update an existing memory in place and sync the SQLite index |
+| `memloom flag-review <id> [--reason <text>] [--clear]` | Mark or clear `needsReview` status on a memory |
 | `memloom delete <id> [--json]` | Permanently delete a memory from vault and SQLite index |
 | `memloom index [--scope ...] [--types ...] [--status ...] [--as-of <iso>] [--limit 50] [--json]` | Progressive Disclosure L1 compact catalog |
 | `memloom search <query> [--scope ...] [--as-of <iso>] [--types ...] [--limit 10] [--include-superseded] [--json]` | Hybrid search with score breakdown & optional bi-temporal time travel |
 | `memloom prefetch <query> --session <id> [--scope ...] [--max-tokens 600] [--min-score ...] [--as-of <iso>] [--allow-auto-trust] [--json]` | Session-deduplicated, MINJA-safe turn-level memory prefetch |
 | `memloom dream [--dry-run] [--force] [--record-session] [--no-wiki] [--auto-merge] [--max-lines 200] [--json]` | 4-phase offline consolidation, date normalization, `MEMORY.md` & `wiki/` build |
 | `memloom observe <jsonl-file> [--session <id>] [--observe-threshold <n>] [--reflect-threshold <n>] [--json]` | Run Observational Memory (`Observer` + `Reflector`) on a conversation JSONL |
+| `memloom install-ide [--target <ide>]` | Install or update MemLoom plugin/rules/hooks configuration for supported IDEs |
 | `memloom inbox` / `approve <id>` / `reject <id>` | Review, promote (`trustLevel: verified`), or reject `inbox/` candidates |
 | `memloom supersede <oldId> --title <t> --content <c> [--effective-at <iso>]` | Mark `oldId` superseded with automatic `validTo`/`validFrom` & lineage |
 | `memloom ingest <connector> [--path <dir>] [--url <url>] [--auto-approve]` | Sync from `local-files`, `antigravity`, `agent-jsonl`, `markdown-dir`, `bookmarks-json`, `web-url`, or `pdf` |
 | `memloom embeddings status [--no-probe] [--json]` | Inspect active embedding preset, index dimensions, and local Ollama availability |
 | `memloom embeddings use <preset> [--model ...] [--endpoint ...] [--api-key-env ...] [--reindex]` | Switch semantic embedding preset (`hash-local`, `ollama-bge-m3`, `ollama-nomic`, `ollama-qwen3`, `openai-small`, `custom`) |
 | `memloom embeddings test [query] [--json]` | Run a live smoke test against the active embedding provider |
+| `memloom switches [--json]` | Inspect the 6 feature switches and `MEMLOOM_ZERO_TOKEN_MODE` status |
+| `memloom toggle <feature> <on\|off>` | Toggle a single feature switch in `.memloom/config.json` |
+| `memloom sync [--json]` | Reconcile Markdown vault changes incrementally with the SQLite index |
+| `memloom stats\|health [--json]` | Print vault statistics, cold/hot watermarks, and Dream circuit status |
 | `memloom reindex` | Rebuild `.memloom/index.sqlite` completely from Markdown files |
 | `memloom doctor` | Verify vault health, index sync, Node/SQLite runtime, and embedding config |
 | `memloom mcp [--dir <path>]` | Start the standard MCP stdio server |
@@ -142,7 +148,9 @@ memloom serve --port 4317
 
 MemLoom ships a standard `@modelcontextprotocol/sdk` stdio server (`memloom mcp`).
 
-### Exposed MCP Tools (14)
+### Exposed MCP Tools (54)
+
+MemLoom registers **54** MCP tools in total: **16** model-visible `memory_*` tools, **1** UI entrypoint (`open_memloom`), and **37** hidden `app_*` UI panel tools.
 
 | Tool | Purpose |
 | :--- | :--- |
@@ -150,6 +158,8 @@ MemLoom ships a standard `@modelcontextprotocol/sdk` stdio server (`memloom mcp`
 | `memory_search` | **Layer 2**: hybrid search (`query`, `scope`, `types`, `limit`, `asOf`, `includeSuperseded`) |
 | `memory_get` | **Layer 3**: fetch full Markdown content of a memory and record recall access |
 | `memory_prefetch` | Session-aware, MINJA-safe async turn injection with `maxTokens` & `minScore` cap |
+| `memory_timeline` | Inspect supersede lineage and bi-temporal history for a memory |
+| `memory_flag_review` | Flag or clear `needsReview` review markers on a memory |
 | `memory_save` | Create an `active` or `inbox` memory with automatic similarity/conflict hints |
 | `memory_update` | Update fields or Markdown content of an existing memory in place |
 | `memory_delete` | Permanently delete a memory from Markdown vault and SQLite index |
@@ -161,11 +171,14 @@ MemLoom ships a standard `@modelcontextprotocol/sdk` stdio server (`memloom mcp`
 | `memory_dream` | Run 4-phase offline Dream consolidation, `MEMORY.md` rebuild & Wiki compilation |
 | `memory_stats` | Return vault & index counts by status and type |
 
-### Exposed MCP Resources (3)
+### Exposed MCP Resources (6)
 
+- `ui://memloom/app.html` — Bundled native MCP App UI panel (`text/html`)
 - `memloom://memory-md` — Compact `<=200`-line `<vault>/MEMORY.md` L1 catalog (`text/markdown`)
+- `memloom://ops-index` — Compiled verified postmortems & rules index (`text/markdown`)
 - `memloom://stats` — JSON summary of vault and index health (`application/json`)
 - `memloom://inbox` — JSON list of pending inbox items awaiting triage (`application/json`)
+- `memloom://memory/{id}` — Resource template returning a single full Markdown memory entry (`text/markdown`)
 
 ### Native Antigravity Plugin & Built-In UI Panel (MCP App)
 

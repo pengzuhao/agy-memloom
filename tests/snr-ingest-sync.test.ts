@@ -633,11 +633,11 @@ describe('Distiller noise filtering, code block limit, customNoisePatterns & .gi
     expect(inferProjectScope(`Updated ${appFile}`)).toBe('project:agy-memloom');
     expect(inferProjectScope(`Run ${scriptFile}`)).toBe('project:agy-memloom');
 
-    // Synthetic `/src/daemon/` or `/devops/mymacs/scripts/` never yields project:daemon / project:scripts / project:app
+    // Synthetic `/src/daemon/` or `/devops/monorepo/scripts/` never yields project:daemon / project:scripts / project:app
     expect(inferProjectScope('Bug in /src/daemon/server.ts')).toBeNull();
     expect(inferProjectScope('Bug in /src/app/router.ts')).toBeNull();
-    expect(inferProjectScope('Updated /devops/mymacs/scripts/install.mjs')).toBe(
-      'project:mymacs'
+    expect(inferProjectScope('Updated /devops/monorepo/scripts/install.mjs')).toBe(
+      'project:monorepo'
     );
 
     const repoDoc = {

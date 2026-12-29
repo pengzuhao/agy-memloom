@@ -688,21 +688,24 @@ describe('Antigravity Plugin Dreamer Audit Prompt Contract', () => {
     }
   });
 
-  it('loads >50 inbox items in app_bootstrap without truncating and records wiki before-metrics + semanticQueue titles', async () => {
+  it('loads >50 inbox items in app_bootstrap without truncating', async () => {
     const vaultDir = await createTempVaultDir();
     const ctx = await openMcpPair(vaultDir);
     try {
-      // Seed 55 inbox items (reproduces the >50 truncation bug where 5 items stayed behind)
-      for (let i = 0; i < 55; i++) {
-        await ctx.engine.save({
-          title: `Decision #${String(i + 1).padStart(2, '0')}: Use connection pooling for service-${i}`,
-          content: `Always configure PgBouncer max_client_conn >= 200 and verify pool stats on service-${i}.`,
-          type: 'decision',
-          scope: 'project:billing',
-          status: 'inbox',
-          confidence: 0.9,
-        });
-      }
+      // Seed 55 inbox items directly in parallel batches and reindex once (avoids O(n^2) save checks)
+      await Promise.all(
+        Array.from({ length: 55 }, (_, i) =>
+          ctx.engine.vault.create({
+            title: `Decision #${String(i + 1).padStart(2, '0')}: Use connection pooling for service-${i}`,
+            content: `Always configure PgBouncer max_client_conn >= 200 and verify pool stats on service-${i}.`,
+            type: 'decision',
+            scope: 'project:billing',
+            status: 'inbox',
+            confidence: 0.9,
+          })
+        )
+      );
+      await ctx.engine.reindex();
 
       const bootRes = (await ctx.client.callTool({
         name: 'app_bootstrap',
@@ -715,7 +718,15 @@ describe('Antigravity Plugin Dreamer Audit Prompt Contract', () => {
       };
       expect(bootData.stats.inbox).toBe(55);
       expect(bootData.inboxItems.length).toBe(55);
+    } finally {
+      await ctx.close();
+    }
+  });
 
+  it('records wiki before-metrics and semanticQueue titles across consecutive Dream runs', async () => {
+    const vaultDir = await createTempVaultDir();
+    const ctx = await openMcpPair(vaultDir);
+    try {
       // Seed an active memory with dead local link so Dream flags it & emits titles in semanticQueue
       await ctx.engine.save({
         title: 'Retired Skill Reference Rule',

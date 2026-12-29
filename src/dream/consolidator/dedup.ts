@@ -379,6 +379,16 @@ export async function gatherPairSignals(
 
     // Near-duplicate check
     const sameScope = a.scope.toLowerCase() === b.scope.toLowerCase();
+    const sharedAnchor =
+      !sameScope &&
+      Array.isArray(a.anchors) &&
+      Array.isArray(b.anchors) &&
+      a.anchors.length > 0 &&
+      b.anchors.length > 0 &&
+      a.anchors.some((anc) => {
+        const clean = anc.trim();
+        return clean.length > 0 && b.anchors!.some((other) => other.trim() === clean);
+      });
     const isNearDuplicate =
       (sameScope &&
         ((exactTitle && (contentSim >= 0.25 || contentOverlap >= 0.4)) ||
@@ -386,7 +396,9 @@ export async function gatherPairSignals(
           contentSim >= 0.6 ||
           (contentOverlap >= 0.78 && titleOverlap >= 0.5) ||
           (ext !== undefined && ext.score >= 0.72 && contentSim >= 0.35))) ||
-      (!sameScope && combinedSim >= 0.8 && contentSim >= 0.65);
+      (!sameScope &&
+        ((sharedAnchor && combinedSim >= 0.8 && contentSim >= 0.65) ||
+          (combinedSim >= 0.94 && contentSim >= 0.9)));
 
     if (isNearDuplicate) {
       // Never auto-merge two distinct verbatim entries (e.g. separate synced lessons files)

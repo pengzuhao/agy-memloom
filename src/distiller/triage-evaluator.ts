@@ -15,6 +15,7 @@ import {
   type InboxReasonTag,
   type InboxRecommendation,
   type InboxTriageEvaluation,
+  type MemoryReviewKind,
   type MemorySource,
   type MemoryType,
   type TriageLlmConfig,
@@ -34,6 +35,10 @@ export interface InboxTriageInput {
   anchors?: string[];
   pinned?: boolean;
   expiresAt?: string;
+  needsReview?: boolean;
+  reviewKind?: MemoryReviewKind;
+  reviewReason?: string;
+  lintWarnings?: string[];
   confidence?: number;
   createdAt?: string;
   updatedAt?: string;
@@ -93,6 +98,7 @@ export interface InboxTriageSummary {
 
 export interface InboxTriageBatchResult {
   evaluations: Map<string, InboxTriageEvaluation>;
+  effectiveSimilar?: Map<string, InboxTriageSimilarMatch | null>;
   summary: InboxTriageSummary;
 }
 
@@ -310,9 +316,19 @@ export function evaluateInboxItemHeuristic(
     addDiscard('transient-chatter', 56);
   }
 
-  // 4. Low density / truncated / raw dead file:// links / vague fragments
+  // 4. Low density / truncated / raw dead file:// links / vague fragments / hygiene defects
   const isTruncated = TRUNCATED_RE.test(combined);
   const hasRawFileLink = RAW_FILE_URI_RE.test(combined);
+  const lintWarnings = Array.isArray(item.lintWarnings)
+    ? item.lintWarnings.map((w) => String(w).trim()).filter(Boolean)
+    : [];
+  const hasHygieneDefect =
+    (item.needsReview === true && item.reviewKind === 'hygiene') ||
+    lintWarnings.length > 0;
+  const hygieneReasonSummary =
+    lintWarnings.length > 0
+      ? lintWarnings.slice(0, 2).join('；')
+      : item.reviewReason?.trim() || '';
   if (meaningfulLen < 18 || VAGUE_LOW_DENSITY_RE.test(cleanTakeaway)) {
     discardScore += 70;
     addDiscard('low-density', 70);
@@ -327,6 +343,10 @@ export function evaluateInboxItemHeuristic(
   if (hasRawFileLink) {
     discardScore += 64;
     addDiscard('low-density', 64);
+  }
+  if (hasHygieneDefect) {
+    discardScore += 68;
+    addDiscard('low-density', 68);
   }
 
   // 5. Likely stale / WIP / deprecated drafts
@@ -344,19 +364,37 @@ export function evaluateInboxItemHeuristic(
     }
   }
 
+  const isBatchDup = similar?.reason === BATCH_DUP_REASON_MARKER;
+  if (isBatchDup && simScore >= 0.55) {
+    discardScore += 18;
+    addDiscard('near-duplicate', 18);
+  }
+
   let finalKeep = clampScore(keepScore);
   let finalDiscard = clampScore(discardScore);
 
+  // Hygiene-flagged or lint-warning items must never land in high-score "keep"
+  if (hasHygieneDefect) {
+    finalKeep = Math.min(finalKeep, 42);
+    finalDiscard = clampScore(Math.max(finalDiscard, 72));
+  }
+
   // Hard guard: strong duplicates (>= 0.72), truncated snippets, detected AI chatter,
-  // small-talk, or raw/dead file:// links without strong durable signals must route to discard
+  // small-talk, hygiene defects, or raw/dead file:// links without strong durable signals must route to discard
   if (
     simScore >= 0.72 ||
     chatter.isChatter ||
     isTruncated ||
+    hasHygieneDefect ||
     discardTagWeights.has('small-talk') ||
     (hasRawFileLink && !hasArchDecision && !hasIncidentLesson && !hasUserPref)
   ) {
     finalDiscard = clampScore(Math.max(finalDiscard, finalKeep + 10, 72));
+  }
+
+  // Keep retention score clearly separated when discarded as duplicate/defect
+  if (isBatchDup && simScore >= 0.72) {
+    finalKeep = Math.min(finalKeep, 35);
   }
 
   const isKeep = finalKeep >= 55 && finalKeep > finalDiscard;
@@ -373,7 +411,7 @@ export function evaluateInboxItemHeuristic(
       keepScore: finalKeep,
       discardScore: finalDiscard,
       reasonTags,
-      reason: buildHeuristicKeepReason(reasonTags, simScore),
+      reason: buildHeuristicKeepReason(reasonTags, simScore, similar),
       analyzedBy: 'heuristic',
       evaluatedAt,
     };
@@ -384,13 +422,23 @@ export function evaluateInboxItemHeuristic(
   if (reasonTags.length === 0) {
     reasonTags.push('low-density');
   }
+  const baseDiscardReason = buildHeuristicDiscardReason(
+    reasonTags,
+    similar,
+    chatter.reason
+  );
+  const reason = hasHygieneDefect
+    ? hygieneReasonSummary
+      ? `检测到卫生缺陷（${hygieneReasonSummary}）；${baseDiscardReason}`
+      : `检测到卫生缺陷，暂不建议高分入库；${baseDiscardReason}`
+    : baseDiscardReason;
   return {
     recommendation: 'discard',
     score: discardFinalScore,
     keepScore: finalKeep,
     discardScore: finalDiscard,
     reasonTags,
-    reason: buildHeuristicDiscardReason(reasonTags, similar, chatter.reason),
+    reason,
     analyzedBy: 'heuristic',
     evaluatedAt,
   };
@@ -613,8 +661,14 @@ export class InboxTriageEvaluator {
       }
     }
 
+    const effectiveSimilar = new Map<string, InboxTriageSimilarMatch | null>();
+    for (const entry of effectiveBatchItems) {
+      effectiveSimilar.set(entry.item.id, entry.similar ?? null);
+    }
+
     return {
       evaluations,
+      effectiveSimilar,
       summary: {
         total: evaluations.size,
         keepCount,
@@ -1122,11 +1176,16 @@ function pickTopTags<T extends string>(
 
 function buildHeuristicKeepReason(
   tags: InboxKeepReasonTag[],
-  simScore: number
+  simScore: number,
+  similar?: InboxTriageSimilarMatch | null
 ): string {
   const primary = tags[0];
   const noveltySuffix =
-    simScore < 0.45 ? '，与现有记忆库无重复' : '，可补充现有知识上下文';
+    similar?.reason === BATCH_DUP_REASON_MARKER && similar.title
+      ? `，与待审批次内「${similar.title}」高度相似`
+      : simScore < 0.45
+        ? '，与现有记忆库无重复'
+        : '，可补充现有知识上下文';
   switch (primary) {
     case 'architecture-decision':
       return `包含明确架构选型或技术决策${noveltySuffix}`;

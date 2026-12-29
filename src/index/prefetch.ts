@@ -71,7 +71,7 @@ const TECHNICAL_FILE_OR_IDENT_RE =
   /(?:\b[a-zA-Z0-9._-]+\.(?:ts|tsx|js|mjs|cjs|py|go|rs|sh|yaml|yml|json|toml|ini|conf|sql|md|log)\b|\b[a-z][a-z0-9]*_[a-z0-9_]+\b|\b[a-z][a-z0-9]*-[a-z0-9]+-[a-z0-9-]+\b|\b[A-Z]{2,}[0-9_A-Z]+\b|\b[a-z]+[A-Z][a-zA-Z0-9]+\b)/;
 
 const TECHNICAL_DOMAIN_TERM_RE =
-  /\b(?:redis|sentinel|failover|deployment|deploy|rollout|rollback|canary|kubernetes|k8s|kubectl|helm|docker|container|pod|postgres|postgresql|pgbouncer|psql|pg_dump|sqlite|fts5|wal|nginx|envoy|ingress|gateway|proxy|kafka|coredns|ndots|dns|ssh|tls|ssl|cert|jwt|oauth|rbac|oom|cgroup|gomemlimit|cdn|alb|slb|rds|ecs|eci|ack|tke|sls|oss|ossutil|nas|vpc|fsalert|terraform|webhook|cron|backup|snapshot|restore|rebalance|quorum|timeout|deadlock|latency|aliyun|tccli|ferret9|crane|postmortem|runbook|bastion|pragma|memcached|prometheus|grafana)\b/i;
+  /\b(?:redis|sentinel|failover|deployment|deploy|rollout|rollback|canary|kubernetes|k8s|kubectl|helm|docker|container|pod|postgres|postgresql|pgbouncer|psql|pg_dump|sqlite|fts5|wal|nginx|envoy|ingress|gateway|proxy|kafka|coredns|ndots|dns|ssh|tls|ssl|cert|jwt|oauth|rbac|oom|cgroup|gomemlimit|cdn|alb|slb|rds|ecs|eci|ack|tke|sls|oss|ossutil|nas|vpc|fsalert|terraform|webhook|cron|backup|snapshot|restore|rebalance|quorum|timeout|deadlock|latency|aliyun|tccli|vaultctl|crane|postmortem|runbook|bastion|pragma|memcached|prometheus|grafana)\b/i;
 
 const TRIVIAL_FLAG_ONLY_RE = /^--?(?:help|h|version|v)$/i;
 

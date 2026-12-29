@@ -281,7 +281,7 @@ const VERSION_PRECONDITION_RE =
   /\b(?:Node(?:\.js)?|PostgreSQL|Postgres|SQLite|Python|Go|Golang|Kubernetes|K8s|Docker|Helm|Redis|Nginx|TypeScript|Vitest|React|macOS|Ubuntu|Debian|Alpine|v)\s*(?:>=|<=|>|<|==|=)?\s*v?\d+\.\d+(?:\.\d+)?\+?(?:\s*-\s*\d+(?:\.\d+)?)?/gi;
 
 const CLI_COMMAND_PREFIX_RE =
-  /^(?:kubectl|helm|docker|docker-compose|git|npm|npx|pnpm|yarn|vitest|pytest|go|cargo|systemctl|journalctl|curl|psql|pg_dump|pg_restore|redis-cli|sqlite3|nginx|ssh|scp|rsync|chmod|chown|make|tsc|node|python3?|PRAGMA|aliyun|tccli|ferret9|ossutil|gh|crane)\b/i;
+  /^(?:kubectl|helm|docker|docker-compose|git|npm|npx|pnpm|yarn|vitest|pytest|go|cargo|systemctl|journalctl|curl|psql|pg_dump|pg_restore|redis-cli|sqlite3|nginx|ssh|scp|rsync|chmod|chown|make|tsc|node|python3?|PRAGMA|aliyun|tccli|vaultctl|ossutil|gh|crane)\b/i;
 
 /** Default anchor cap for general memory types. */
 export const DEFAULT_MAX_ANCHORS = 12;

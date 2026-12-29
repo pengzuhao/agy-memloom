@@ -193,7 +193,7 @@ const VERIFICATION_CUE_RE =
   /(?:^|\n)#{1,4}\s*(?:验证|回归|验证结果|检查|确认|Verification|Verify|Validation|Proof|Result)|(?:验证|回归|恢复正常|确认|已恢复|通过|测试通过|观察|verif(?:y|ied)|confirm(?:ed)?|passed|healthy|recovered|curl\s+|kubectl\s+(?:get|describe|logs)|dig\s+)/i;
 
 const TECHNICAL_TOKEN_RE =
-  /`[^`\n]{2,}`|```[\s\S]*?```|\b(?:kubectl|helm|docker|crane|aliyun|tccli|ferret9|ossutil|pg_dump|psql|redis-cli|nginx|systemctl|curl|dig|git|npm|pnpm|node|vitest|ssh|PRAGMA)\b|\b[A-Z][A-Z0-9_]{2,}(?:=[^\s]+)?\b|\b(?:ERR_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+|ECONN[A-Z]+|ETIMEDOUT|ENOENT|OOMKilled|CrashLoopBackOff|HTTP\s*[45]\d\d)\b|--[a-z0-9][a-z0-9-]{1,}|\\[a-zA-Z]{2,}|(?:^|[\s(])\/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+/m;
+  /`[^`\n]{2,}`|```[\s\S]*?```|\b(?:kubectl|helm|docker|crane|aliyun|tccli|vaultctl|ossutil|pg_dump|psql|redis-cli|nginx|systemctl|curl|dig|git|npm|pnpm|node|vitest|ssh|PRAGMA)\b|\b[A-Z][A-Z0-9_]{2,}(?:=[^\s]+)?\b|\b(?:ERR_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+|ECONN[A-Z]+|ETIMEDOUT|ENOENT|OOMKilled|CrashLoopBackOff|HTTP\s*[45]\d\d)\b|--[a-z0-9][a-z0-9-]{1,}|\\[a-zA-Z]{2,}|(?:^|[\s(])\/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+/m;
 
 const TRUNCATED_MARKER_RE = /<truncated\s+\d+\s+bytes?>/i;
 const PLACEHOLDER_MARKER_RE = /\b(?:TODO|TBD|FIXME)\b|待补充|待完善/i;

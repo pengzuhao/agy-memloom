@@ -121,15 +121,21 @@ export function resolveInboxRecommendation(
   return bucket === 'recommended' ? 'keep' : 'discard';
 }
 
-/** Resolve integer 0–100 recommendation confidence score for an inbox item. */
+/** Resolve integer 0–100 retention-value score for an inbox item (higher = more worth keeping). */
 export function resolveInboxScore(
   item: Pick<AppInboxItem, 'triage' | 'confidence' | 'similar'>
 ): number {
-  if (typeof item.triage?.score === 'number' && Number.isFinite(item.triage.score)) {
-    return Math.max(0, Math.min(100, Math.round(item.triage.score)));
+  if (item.triage) {
+    if (typeof item.triage.keepScore === 'number' && Number.isFinite(item.triage.keepScore)) {
+      return Math.max(0, Math.min(100, Math.round(item.triage.keepScore)));
+    }
+    if (typeof item.triage.score === 'number' && Number.isFinite(item.triage.score)) {
+      const raw = Math.max(0, Math.min(100, Math.round(item.triage.score)));
+      return item.triage.recommendation === 'discard' ? 100 - raw : raw;
+    }
   }
   if (hasHighConfidenceSimilar(item) && item.similar) {
-    return Math.max(70, Math.min(99, Math.round(item.similar.similarity * 100)));
+    return Math.max(5, Math.min(45, 100 - Math.round(item.similar.similarity * 100)));
   }
   return Math.max(0, Math.min(100, Math.round((item.confidence ?? 0.6) * 100)));
 }
@@ -408,14 +414,77 @@ export function renderDreamHistoryCardHtml(
               cleaned: rec.titlesCleanedCount ?? 0,
             });
             const timeLabel = formatRelativeTime(rec.ranAt, lang, nowMs);
+            const localizedSummary = rec.summary?.trim()
+              ? localizeDreamSummary(rec.summary.trim(), lang)
+              : '';
             return `<div class="ml-dream-history-row"><div class="ml-dream-history-meta"><div class="ml-dream-history-left"><span>${escapeHtml(timeLabel)}</span><span class="${modeBadgeClass}">${escapeHtml(t(lang, modeKey))}</span><span class="ml-tag">${escapeHtml(t(lang, triggerKey))}</span><span>${escapeHtml(countsText)}</span></div><div class="ml-dream-history-right"><span class="ml-dream-tok-pill" title="${escapeAttr(tokTitle)}">${escapeHtml(tokText)}</span></div></div>${
-              rec.summary?.trim()
-                ? `<div class="ml-dream-history-summary" title="${escapeAttr(rec.summary.trim())}">${escapeHtml(rec.summary.trim())}</div>`
+              localizedSummary
+                ? `<div class="ml-dream-history-summary" title="${escapeAttr(localizedSummary)}">${escapeHtml(localizedSummary)}</div>`
                 : ''
             }</div>`;
           })
           .join('')}</div>`
   }</div>`;
+}
+
+/** Localize Dream consolidation summary sentences cleanly when rendering in Chinese. */
+export function localizeDreamSummary(
+  summary: string | undefined,
+  lang: UiLanguage
+): string {
+  const raw = summary?.trim() ?? '';
+  if (!raw || lang !== 'zh') return raw;
+
+  const fullMatch = raw.match(
+    /^(\[dry-run\]\s*)?Scanned\s+(\d+)\s+(?:active\s+)?memories(?:\s+\((\d+)\s+active,\s*(\d+)\s+inbox\))?(?:\s+\[batch cap\s+(\d+)\])?:\s*(\d+)\s+date\(s\)\s+normalized,\s*(\d+)\s+duplicate pair\(s\)\s*\((\d+)\s+merged\),\s*(\d+)\s+conflict\(s\),\s*(\d+)\s+expired archived,\s*MEMORY\.md\s+(\d+)\s+lines,\s*(\d+)\s+wiki page\(s\)\s+compiled\.?$/i
+  );
+  if (fullMatch) {
+    const [, dryPrefix, total, active, inbox, cap, dates, dupes, merged, conflicts, expired, lines, wikiPages] = fullMatch;
+    const prefix = dryPrefix ? '【预演】' : '';
+    const scopePart =
+      active !== undefined && inbox !== undefined
+        ? `${total} 条记忆（${active} 活跃、${inbox} 待审）`
+        : `${total} 条活跃记忆`;
+    const capPart = cap ? `（批次上限 ${cap}）` : '';
+    return `${prefix}已扫描 ${scopePart}${capPart}：规范化 ${dates} 处日期，发现 ${dupes} 组重复（已合并 ${merged}），${conflicts} 处冲突候选，归档过期 ${expired} 条，MEMORY.md 共 ${lines} 行，编译 ${wikiPages} 个主题页。`;
+  }
+
+  return localizeDreamReason(raw, lang);
+}
+
+/** Localize common English Dream audit reasons cleanly when rendering in Chinese. */
+export function localizeDreamReason(
+  reason: string | undefined,
+  lang: UiLanguage
+): string {
+  const raw = reason?.trim() ?? '';
+  if (!raw || lang !== 'zh') return raw;
+
+  const wikiMatch = raw.match(/^Compiled wiki page\s+(.+?)\s*\((\d+)\s+memories\)$/i);
+  if (wikiMatch) {
+    return `已编译主题页 ${wikiMatch[1]}（${wikiMatch[2]} 条记忆）`;
+  }
+  const opsMatch = raw.match(/^Compiled ops index\s+(.+?)\s*\((\d+)\s+verified postmortems\/rules\)$/i);
+  if (opsMatch) {
+    return `已编译运维索引 ${opsMatch[1]}（${opsMatch[2]} 条已验证复盘/规则）`;
+  }
+  const dedupMatch = raw.match(
+    /^Deduplicated\s+"(.+?)"\s+into\s+"(.+?)"\s*\(archived redundant duplicate,\s*similarity\s+([0-9.]+)\)$/i
+  );
+  if (dedupMatch) {
+    return `已将「${dedupMatch[1]}」去重合并至「${dedupMatch[2]}」（归档冗余重复项，相似度 ${dedupMatch[3]}）`;
+  }
+  const nearDupMatch = raw.match(
+    /^Near-duplicate pair detected:\s+"(.+?)"\s*->\s*"(.+?)"\s*\(similarity\s+([0-9.]+)\)$/i
+  );
+  if (nearDupMatch) {
+    return `检测到近重复对：「${nearDupMatch[1]}」→「${nearDupMatch[2]}」（相似度 ${nearDupMatch[3]}）`;
+  }
+  const dateNormMatch = raw.match(/^Normalized relative date/i);
+  if (dateNormMatch) {
+    return raw.replace(/^Normalized relative date/i, '已规范化相对日期');
+  }
+  return formatReviewReason(raw, lang);
 }
 
 /** Humanize internal hygiene `reviewReason` codes into clear localized descriptions. */
@@ -764,7 +833,7 @@ export function renderHealthAndCircuitStripHtml(opts: {
     }${
       circuit.agentCircuitBroken && circuit.agentCircuitBrokenReason
         ? `<span style="color:var(--status-danger);font-size:11.5px;">${escapeHtml(
-            circuit.agentCircuitBrokenReason
+            localizeCircuitReason(circuit.agentCircuitBrokenReason, lang)
           )}</span>`
         : ''
     }</div>${
@@ -779,6 +848,75 @@ export function renderHealthAndCircuitStripHtml(opts: {
   }
 
   return `<div class="ml-health-strip">${zeroBannerHtml}${healthGridHtml}${circuitBarHtml}</div>`;
+}
+
+/** Localize Stage 2 Dream circuit-breaker / backoff reason strings for Chinese UI mode. */
+export function localizeCircuitReason(raw: string, lang: UiLanguage): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || lang === 'en') return trimmed;
+  const tripped = trimmed.match(/^Tripped after (\d+) consecutive failures?$/i);
+  if (tripped) {
+    return `连续失败 ${tripped[1]} 次后已触发熔断`;
+  }
+  const retryDelayed = trimmed.match(/^Retry delayed until (.+)$/i);
+  if (retryDelayed) {
+    const ts = retryDelayed[1]!.replace('T', ' ').slice(0, 19);
+    return `重试已退避至 ${ts}`;
+  }
+  return trimmed;
+}
+
+const POSTMORTEM_DIM_ZH: Record<string, string> = {
+  symptom: '现象',
+  root_cause: '根因',
+  fix: '处理',
+  verification: '验证',
+};
+
+/** Localize `validatePostmortemQuality` lint warnings/errors (standalone or embedded) for Chinese UI mode. */
+export function localizeLintWarning(raw: string, lang: UiLanguage): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || lang === 'en') return trimmed;
+  return trimmed
+    .replace(
+      /Postmortem body is too short \((\d+) chars; minimum (\d+) chars required\)\.?/gi,
+      (_m, len: string, min: string) =>
+        `复盘正文过短（当前 ${len} 字符，至少需要 ${min} 字符）。`
+    )
+    .replace(
+      /Postmortem must cover at least 2 of \([^)]+\); found (\d+)(?: \(([^)]+)\))?\.?/gi,
+      (_m, count: string, dimsRaw?: string) => {
+        const dimsZh = dimsRaw
+          ? dimsRaw
+              .split(',')
+              .map((d) => POSTMORTEM_DIM_ZH[d.trim().toLowerCase()] ?? d.trim())
+              .join('、')
+          : '';
+        return `复盘需至少覆盖 2 项要素（现象、根因、处理、验证）；当前仅找到 ${count} 项${
+          dimsZh ? `（${dimsZh}）` : ''
+        }。`;
+      }
+    )
+    .replace(
+      /Consider adding verification\/验证 evidence confirming the fix\.?/gi,
+      '建议补充验证证据以确认修复已生效。'
+    )
+    .replace(
+      /Postmortem must include at least 1 technical anchor, error string, config key, or code\/command token\.?/gi,
+      '复盘需至少包含 1 个技术锚点、报错文本、配置键或命令/代码标识。'
+    )
+    .replace(
+      /Postmortem contains "<truncated N bytes>" placeholder content\.?/gi,
+      '复盘包含 "<truncated N bytes>" 截断占位内容。'
+    )
+    .replace(
+      /Postmortem contains unfinished TODO\/TBD placeholder text\.?/gi,
+      '复盘包含未完成的 TODO/TBD 占位文本。'
+    )
+    .replace(
+      /Postmortem references dead local file link\(s\): ([^；\n]+?)\.?/gi,
+      (_m, links: string) => `复盘引用了失效的本地文件链接：${links}。`
+    );
 }
 
 /**
@@ -955,7 +1093,7 @@ export function buildAuditReportMarkdown(
     `- **Handbook & Index**: ${detail.after.wikiPages} pages · MEMORY.md ${detail.after.memoryMdLines} lines (${formatKbCompact(detail.after.memoryMdBytes)} KB)`,
   ];
   if (detail.summary?.trim()) {
-    lines.push('', `> ${detail.summary.trim()}`);
+    lines.push('', `> ${localizeDreamSummary(detail.summary.trim(), lang)}`);
   }
   if (detail.changes.length > 0) {
     lines.push('', lang === 'zh' ? '## 逐条变更明细' : '## Change Details', '');
@@ -1060,7 +1198,7 @@ export function renderOrganizeChangesHtml(
               ? `<span class="ml-org-change-id">#${escapeHtml(c.targetId)}</span>`
               : ''
           }</div>${inspectBtn}</div>${
-            c.reason ? `<div class="ml-org-change-reason">${escapeHtml(c.reason)}</div>` : ''
+            c.reason ? `<div class="ml-org-change-reason">${escapeHtml(localizeDreamReason(c.reason, lang))}</div>` : ''
           }<div class="ml-org-diff-col is-after"><div class="ml-org-diff-cap">${escapeHtml(
             t(lang, 'org.diff.addedCap')
           )}</div><div class="ml-org-diff-new">${escapeHtml(
@@ -1112,7 +1250,7 @@ export function renderOrganizeChangesHtml(
           return `<div class="ml-org-change-card"><div class="ml-org-change-head"><div class="ml-org-change-head-left">${renderAuditKindTagHtml('wiki', lang)}${scopeHtml}${
             rawSlug ? `<span class="ml-org-change-id">${escapeHtml(rawSlug)}</span>` : ''
           }</div>${openWikiBtn}</div>${
-            c.reason ? `<div class="ml-org-change-reason">${escapeHtml(c.reason)}</div>` : ''
+            c.reason ? `<div class="ml-org-change-reason">${escapeHtml(localizeDreamReason(c.reason, lang))}</div>` : ''
           }${bodyHtml}</div>`;
         }
 
@@ -1153,7 +1291,7 @@ export function renderOrganizeChangesHtml(
         return `<div class="ml-org-change-card"><div class="ml-org-change-head"><div class="ml-org-change-head-left">${renderAuditKindTagHtml(c.kind, lang)}${scopeHtml}${
           idLabel ? `<span class="ml-org-change-id">${escapeHtml(idLabel)}</span>` : ''
         }</div>${inspectBtn}</div>${
-          c.reason ? `<div class="ml-org-change-reason">${escapeHtml(c.reason)}</div>` : ''
+          c.reason ? `<div class="ml-org-change-reason">${escapeHtml(localizeDreamReason(c.reason, lang))}</div>` : ''
         }${diffBodyHtml}</div>`;
       })
       .join('')}</div>`;

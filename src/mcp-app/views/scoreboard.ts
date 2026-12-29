@@ -11,6 +11,7 @@
 import type { UiLanguage } from '../../types.js';
 import { t, type I18nKey } from '../i18n.js';
 import { escapeAttr, escapeHtml, formatRelativeTime } from '../markdown.js';
+import { localizeCircuitReason } from '../modules/helpers.js';
 import type {
   ScoreboardActionKind,
   ScoreboardDeductionItem,
@@ -173,6 +174,8 @@ function getLocalizedDeductionSymptom(d: ScoreboardDeductionItem, lang: UiLangua
       const m = raw.match(/^(\d+\/\d+)\s+automated/i);
       return m ? `${m[1]} 项自动 Gemini/LLM 改动需要手动撤销` : raw;
     }
+    case 'trust-circuit':
+      return localizeCircuitReason(raw, lang);
     case 'activity-memory-md-cap': {
       const m = raw.match(/at\s+(\d+)%\s+of cap\s*\((\d+\/\d+)\s+lines,\s*(\d+\/\d+)\s+bytes\)/i);
       return m ? `MEMORY.md 已占上限 ${m[1]}%（${m[2]} 行，${m[3]} 字节）` : raw;
@@ -667,6 +670,7 @@ export function renderScoreboardAuditConsoleHtml(opts: {
   scopeFilter: string;
   evalBusy?: boolean;
   actionBusyKey?: string | null;
+  pendingInboxCount?: number;
   lang: UiLanguage;
 }): string {
   const {
@@ -675,6 +679,7 @@ export function renderScoreboardAuditConsoleHtml(opts: {
     scopeFilter,
     evalBusy = false,
     actionBusyKey = null,
+    pendingInboxCount = 0,
     lang,
   } = opts;
 
@@ -719,21 +724,59 @@ export function renderScoreboardAuditConsoleHtml(opts: {
     )
     .join('');
 
-  const scopesHtml = [
-    `<button type="button" class="ml-sb-scope-btn ${
-      activeScope === 'all' ? 'is-active' : ''
-    }" data-sb-scope="all" aria-pressed="${
-      activeScope === 'all' ? 'true' : 'false'
-    }">${escapeHtml(t(lang, 'sb.scopeAll'))}</button>`,
-    ...uniqueScopes.map(
-      (sc) =>
-        `<button type="button" class="ml-sb-scope-btn ${
-          activeScope === sc ? 'is-active' : ''
-        }" data-sb-scope="${escapeAttr(sc)}" aria-pressed="${
-          activeScope === sc ? 'true' : 'false'
-        }">${escapeHtml(sc)}</button>`
-    ),
-  ].join('');
+  const scopeAllBtnHtml = `<button type="button" class="ml-sb-scope-btn ${
+    activeScope === 'all' ? 'is-active' : ''
+  }" data-sb-scope="all" aria-pressed="${
+    activeScope === 'all' ? 'true' : 'false'
+  }">${escapeHtml(t(lang, 'sb.scopeAll'))}</button>`;
+  const scopesHtml =
+    uniqueScopes.length > 6
+      ? `${scopeAllBtnHtml}<select id="ml-sb-scope-select" class="ml-input ml-sb-scope-select" aria-label="${escapeAttr(
+          t(lang, 'sb.scopeSelectLabel')
+        )}"><option value="all" ${activeScope === 'all' ? 'selected' : ''}>${escapeHtml(
+          t(lang, 'sb.scopeSelectAll', { count: uniqueScopes.length })
+        )}</option>${uniqueScopes
+          .map(
+            (sc) =>
+              `<option value="${escapeAttr(sc)}" ${activeScope === sc ? 'selected' : ''}>${escapeHtml(
+                sc
+              )}</option>`
+          )
+          .join('')}</select>`
+      : [
+          scopeAllBtnHtml,
+          ...uniqueScopes.map(
+            (sc) =>
+              `<button type="button" class="ml-sb-scope-btn ${
+                activeScope === sc ? 'is-active' : ''
+              }" data-sb-scope="${escapeAttr(sc)}" aria-pressed="${
+                activeScope === sc ? 'true' : 'false'
+              }">${escapeHtml(sc)}</button>`
+          ),
+        ].join('');
+
+  const hygieneCount = (scoreboard.deductions ?? [])
+    .filter((d) => d.id === 'cleanliness-hygiene')
+    .reduce((sum, d) => {
+      const m = d.symptom.match(/^(\d+)/);
+      return sum + (m ? Number(m[1]) : 1);
+    }, 0);
+  const caveats: string[] = [];
+  if (!scoreboard.goldenEval?.available) {
+    caveats.push(t(lang, 'sb.caveatNoEval'));
+  }
+  if (pendingInboxCount > 0) {
+    caveats.push(t(lang, 'sb.caveatInbox', { count: pendingInboxCount }));
+  }
+  if (hygieneCount > 0) {
+    caveats.push(t(lang, 'sb.caveatHygiene', { count: hygieneCount }));
+  }
+  const caveatsHtml =
+    caveats.length > 0
+      ? `<div class="ml-sb-caveats" role="status">${caveats
+          .map((c) => `<span class="ml-sb-caveat-pill">${escapeHtml(c)}</span>`)
+          .join('')}</div>`
+      : '';
 
   const tableBodyHtml =
     activeTab === 'deductions'
@@ -764,7 +807,7 @@ export function renderScoreboardAuditConsoleHtml(opts: {
       correction: formatNum(clamp(pf?.correctionRate ?? 0, 0, 100), 1),
       rounds: Math.max(0, Math.round(pf?.totalRounds ?? 0)),
     })
-  )}</div><div class="ml-sb-sparkline-wrap"><div class="ml-sb-sparkline-head">${escapeHtml(
+  )}</div>${caveatsHtml}<div class="ml-sb-sparkline-wrap"><div class="ml-sb-sparkline-head">${escapeHtml(
     t(lang, 'sb.trendTitle')
   )}</div>${renderScoreboardSparklineSvg(
     scoreboard.trend ?? [],

@@ -239,7 +239,7 @@ describe('Deliverable 2: Enhanced Anchor Extraction (extract.ts)', () => {
   it('captures expanded CLI prefixes, preserves leading syntax prefixes, bans agent names, and raises cap for postmortem/rule', () => {
     const content = [
       'Run `aliyun eci DescribeImageCaches --RegionId cn-hangzhou` and `tccli cvm DescribeInstances`.',
-      'Also use `ferret9 run kubectl get pods`, `ossutil ls oss://bucket`, `gh pr view 42`, `pg_dump --no-owner db`, `crane manifest img:latest`.',
+      'Also use `vaultctl run kubectl get pods`, `ossutil ls oss://bucket`, `gh pr view 42`, `pg_dump --no-owner db`, `crane manifest img:latest`.',
       'Watch out for `\\restrict`, `--no-owner`, `/internal/admin`, and `[eci.imagecache]Missed image cache.` in logs.',
       'Do NOT extract worker names like `ui-dev`, `dream-dev`, `vault-cleaner`, `security-auditor`, `web-researcher`, `retrieval-sql-dev`.',
     ].join('\n');
@@ -250,7 +250,7 @@ describe('Deliverable 2: Enhanced Anchor Extraction (extract.ts)', () => {
 
     expect(anchors).toContain('aliyun eci DescribeImageCaches --RegionId cn-hangzhou');
     expect(anchors).toContain('tccli cvm DescribeInstances');
-    expect(anchors).toContain('ferret9 run kubectl get pods');
+    expect(anchors).toContain('vaultctl run kubectl get pods');
     expect(anchors).toContain('ossutil ls oss://bucket');
     expect(anchors).toContain('gh pr view 42');
     expect(anchors).toContain('pg_dump --no-owner db');

@@ -89,6 +89,7 @@ import {
   filterDreamHistoryRuns,
   filterInboxByBucket,
   getObservationalSampleConversation,
+  resolveInboxRecommendation,
   type OrganizeRunFilter,
 } from './helpers.js';
 import {
@@ -760,6 +761,18 @@ function handleInboxClick(d: DOMStringMap): boolean {
     state.inboxEditingId = null;
     uiHooks.render();
     return true;
+  }
+
+  if (d.inboxSelect) {
+    const targetItem = state.inboxItems.find((it) => it.id === d.inboxSelect);
+    if (targetItem) {
+      state.inboxRecTab = resolveInboxRecommendation(targetItem);
+      state.inboxRecTabTouched = true;
+      state.inboxActiveId = targetItem.id;
+      state.inboxEditingId = null;
+      uiHooks.render();
+      return true;
+    }
   }
 
   if (d.inboxClearSel) {

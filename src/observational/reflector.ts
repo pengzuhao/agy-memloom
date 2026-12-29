@@ -197,6 +197,7 @@ export class Reflector {
     existingReflection: string,
     observations: ObservationItem[]
   ): Promise<string | null> {
+    if (isZeroTokenModeEnabled()) return null;
     const llm = this.llm;
     if (!llm) return null;
 

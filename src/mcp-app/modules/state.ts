@@ -181,6 +181,7 @@ export interface AppState {
   wikiShowDupDetails: boolean;
   wikiJustMerged: boolean;
   wikiActiveChapterId: string | null;
+  wikiTocFilter: string;
   wikiSelectedMemoryId: string | null;
   wikiDocEditing: boolean;
   wikiDocDraft: string;
@@ -417,6 +418,7 @@ export const state: AppState = {
   wikiShowDupDetails: false,
   wikiJustMerged: false,
   wikiActiveChapterId: null,
+  wikiTocFilter: '',
   wikiSelectedMemoryId: null,
   wikiDocEditing: false,
   wikiDocDraft: '',

@@ -185,7 +185,7 @@ describe('MemLoom Wave 1 Security Hardening, Secret Redaction & Config Hot-Reloa
         replacement: {
           title: `New secret policy ${FAKE_OPENAI_KEY}`,
           summary: `No raw ${FAKE_GH_PAT}`,
-          content: `Never commit ${FAKE_JWT} or 密码：${FAKE_ZH_PASS}. Use ferret9.`,
+          content: `Never commit ${FAKE_JWT} or 密码：${FAKE_ZH_PASS}. Use vaultctl.`,
         },
       });
       const supMd = await fs.readFile(
@@ -207,7 +207,7 @@ describe('MemLoom Wave 1 Security Hardening, Secret Redaction & Config Hot-Reloa
         expect(supMd).not.toContain(secret);
         expect(supIndexed?.content ?? '').not.toContain(secret);
       }
-      expect(sup.newEntry.content).toContain('Use ferret9.');
+      expect(sup.newEntry.content).toContain('Use vaultctl.');
 
       // 5. engine.saveMemoryMd()
       const savedMemoryMd = await engine.saveMemoryMd(

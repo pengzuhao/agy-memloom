@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { assignTopicClusters, humanizeScope } from '../../index/graph.js';
-import { EMBEDDING_PRESETS } from '../../index/index.js';
+import { EMBEDDING_PRESETS, resolveTrustLevel } from '../../index/index.js';
 import type { MemLoomEngine } from '../../service.js';
 import type {
   DreamAuditChange,
@@ -409,7 +409,7 @@ export function registerAppMemoryTools(
           type: r.entry.type,
           scope: r.entry.scope,
           status: r.entry.status,
-          trustLevel: (r.entry.trustLevel ?? 'verified') as MemoryTrustLevel,
+          trustLevel: resolveTrustLevel(r.entry.trustLevel, r.entry.status),
           ...getClusterFields(r.entry.id, r.entry.scope),
           summary: r.entry.summary ?? r.breakdown.matchedSnippet,
           snippet: r.breakdown.matchedSnippet || r.entry.summary || r.entry.content.slice(0, 240),

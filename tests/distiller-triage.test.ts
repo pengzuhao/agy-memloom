@@ -213,7 +213,7 @@ describe('HeuristicDistiller Noise Filtering & Project Scope Inference', () => {
       externalId: 'antigravity:sess-noisy-real',
       connector: 'antigravity',
       title: 'Noisy Agent Session',
-      path: '/Users/dev/devops/mymacs/memloom/session.jsonl',
+      path: '/Users/dev/devops/monorepo/memloom/session.jsonl',
       content: [
         '### User',
         '你是知识库架构审计师，禁止调用 run_command，只使用 read_file 分块读取直到文件末尾，禁止遗漏任何会话。',
@@ -243,8 +243,8 @@ describe('HeuristicDistiller Noise Filtering & Project Scope Inference', () => {
     expect(inferProjectScope('Configured in /workspace/gateway/config.yaml')).toBe(
       'project:gateway'
     );
-    expect(inferProjectScope('Repo https://github.com/org/ferret9/issues/12')).toBe(
-      'project:ferret9'
+    expect(inferProjectScope('Repo https://github.com/org/vaultctl/issues/12')).toBe(
+      'project:vaultctl'
     );
   });
 
@@ -253,15 +253,15 @@ describe('HeuristicDistiller Noise Filtering & Project Scope Inference', () => {
       externalId: 'antigravity:sess-type-aware-scope',
       connector: 'antigravity',
       title: 'Type-Aware Scope Inference Session',
-      path: '/Users/dev/devops/mymacs/memloom/session.jsonl',
-      metadata: { cwd: '/Users/dev/devops/mymacs/memloom' },
+      path: '/Users/dev/devops/monorepo/memloom/session.jsonl',
+      metadata: { cwd: '/Users/dev/devops/monorepo/memloom' },
       content: [
         '### User',
         '以后默认所有 Markdown 文档不要使用 Mermaid 图表，优先使用简洁 ASCII 架构图。',
         '',
         'Rule: Never commit plaintext API keys or credentials to git repositories.',
         '',
-        'Rule: In /devops/mymacs/memloom/src/mcp/server.ts, always keep exactly 15 model-visible MCP tools.',
+        'Rule: In /devops/monorepo/memloom/src/mcp/server.ts, always keep exactly 15 model-visible MCP tools.',
         '',
         'Rule: 仅在 memloom 仓库中禁用原生 better-sqlite3 编译依赖。',
         '',
@@ -272,7 +272,7 @@ describe('HeuristicDistiller Noise Filtering & Project Scope Inference', () => {
         '',
         'Postmortem: Go pods hit OOMKilled under cgroup v2 when GOMEMLIMIT is unset.',
         '',
-        'Root cause: /devops/mymacs/memloom/src/service.ts skipped forceFull SQLite sync after a Dream rollback.',
+        'Root cause: /devops/monorepo/memloom/src/service.ts skipped forceFull SQLite sync after a Dream rollback.',
         '',
         'We decided to use WASM SQLite so zero native compilation is required.',
         '',
@@ -292,7 +292,7 @@ describe('HeuristicDistiller Noise Filtering & Project Scope Inference', () => {
     expect(generalRule?.scope).toBe('global');
 
     const repoPathRule = candidates.find((c) =>
-      c.content.includes('/devops/mymacs/memloom/src/mcp/server.ts')
+      c.content.includes('/devops/monorepo/memloom/src/mcp/server.ts')
     );
     expect(repoPathRule?.type).toBe('rule');
     expect(repoPathRule?.scope).toBe('project:memloom');
@@ -313,7 +313,7 @@ describe('HeuristicDistiller Noise Filtering & Project Scope Inference', () => {
     expect(genericPm?.type).toBe('postmortem');
     expect(genericPm?.scope).toBe('global');
 
-    const repoLesson = candidates.find((c) => c.content.includes('/devops/mymacs/memloom/src/service.ts'));
+    const repoLesson = candidates.find((c) => c.content.includes('/devops/monorepo/memloom/src/service.ts'));
     expect(repoLesson?.type).toBe('lesson');
     expect(repoLesson?.scope).toBe('project:memloom');
 
@@ -327,16 +327,16 @@ describe('HeuristicDistiller Noise Filtering & Project Scope Inference', () => {
 
     // Direct inferCandidateScope checks: repo URL in preference, deictic "only in this repo"/"在本仓库", explicit caller baseScope, and non-repo scoping phrases
     const docMeta = {
-      path: '/Users/dev/devops/mymacs/memloom/session.jsonl',
-      metadata: { cwd: '/Users/dev/devops/mymacs/memloom' },
+      path: '/Users/dev/devops/monorepo/memloom/session.jsonl',
+      metadata: { cwd: '/Users/dev/devops/monorepo/memloom' },
     };
     expect(
       inferCandidateScope(
         'preference',
-        'Prefer squashing PRs on https://github.com/acme/ferret9.',
+        'Prefer squashing PRs on https://github.com/acme/vaultctl.',
         docMeta
       )
-    ).toBe('project:ferret9');
+    ).toBe('project:vaultctl');
     expect(
       inferCandidateScope('rule', 'Rule: Only in this repo, keep bundle size under 800KB.', docMeta)
     ).toBe('project:memloom');
@@ -380,7 +380,7 @@ describe('HeuristicDistiller Noise Filtering & Project Scope Inference', () => {
                         },
                         {
                           title: 'Repo-coupled rule without scope',
-                          content: 'Keep /devops/mymacs/memloom/dist/mcp/app.html under 800KB.',
+                          content: 'Keep /devops/monorepo/memloom/dist/mcp/app.html under 800KB.',
                           type: 'rule',
                           confidence: 0.9,
                         },
@@ -1729,5 +1729,40 @@ describe('Rule ① & ② Source Denoising, Trust Boundaries & Non-Ops Bilingual 
     expect(
       kw.some((k) => k === 'concurrency' || k === 'lock' || k === 'retry' || k === 'timeout')
     ).toBe(true);
+  });
+
+  it('downgrades hygiene-flagged / lintWarnings inbox items out of high-score keep and explains intra-batch similarity accurately', () => {
+    const hygieneItem = evaluateInboxItemHeuristic(
+      {
+        id: 'hyg-pm-1',
+        title: 'Production Redis Timeout Postmortem',
+        content: 'Root cause: Redis timeout spike during deploy. Fixed by adjusting pool timeout.',
+        type: 'postmortem',
+        needsReview: true,
+        reviewKind: 'hygiene',
+        lintWarnings: ['Missing Verification section'],
+      },
+      null
+    );
+    expect(hygieneItem.recommendation).toBe('discard');
+    expect(hygieneItem.keepScore).toBeLessThanOrEqual(42);
+    expect(hygieneItem.reason).toContain('Missing Verification section');
+
+    const batchDup = evaluateInboxItemHeuristic(
+      {
+        id: 'dup-pm-2',
+        title: 'Decision: Use SQLite WAL mode',
+        content: 'We decided to enable SQLite WAL mode for concurrent reads and writes across local processes.',
+        type: 'decision',
+      },
+      {
+        id: 'dup-pm-1',
+        title: 'SQLite WAL Primary Decision',
+        similarity: 0.62,
+        reason: '批内近重复候选',
+      }
+    );
+    expect(batchDup.reason).not.toContain('与现有记忆库无重复');
+    expect(batchDup.reason).toContain('SQLite WAL Primary Decision');
   });
 });

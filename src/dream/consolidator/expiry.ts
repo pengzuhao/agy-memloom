@@ -43,7 +43,7 @@ const UMBRELLA_DIR_SEGMENTS = new Set([
   'opt',
   'root',
   'private',
-  'mymacs',
+  'monorepo',
 ]);
 
 /** Common repo subdirectory names that must never be mistaken for project names. */
@@ -139,7 +139,7 @@ export function inferScopeFromPath(fsPath: string): string | null {
       try {
         if (existsSync(path.join(cur, '.git'))) {
           const base = path.basename(cur);
-          // If `.git` is on an umbrella monorepo (e.g. mymacs), pick the first sub-project directory beneath it
+          // If `.git` is on an umbrella monorepo (e.g. monorepo), pick the first sub-project directory beneath it
           if (UMBRELLA_DIR_SEGMENTS.has(base.toLowerCase())) {
             const rootSegs = cur.split(path.sep).filter(Boolean);
             const nextChild = originalSegments[rootSegs.length];

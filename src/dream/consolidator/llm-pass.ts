@@ -1,3 +1,4 @@
+import { isZeroTokenModeEnabled } from '../../config.js';
 import type {
   DreamAction,
   DreamLLMConfig,
@@ -55,6 +56,18 @@ export async function runOptionalLlmConsolidationPass(
     (provider === 'gemini' ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY');
   const resolvedKey =
     llmConfig.apiKey ?? (apiKeyEnv ? process.env[apiKeyEnv] : undefined);
+
+  if (isZeroTokenModeEnabled()) {
+    return {
+      enhanced: false,
+      model,
+      error:
+        'Blocked: MEMLOOM_ZERO_TOKEN_MODE is active (0-token kill switch disables LLM consolidation pass).',
+      duplicates: [],
+      conflicts: [],
+      suggestions: [],
+    };
+  }
 
   if (activeMemories.length === 0) {
     return {

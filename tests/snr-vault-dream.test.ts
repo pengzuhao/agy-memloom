@@ -474,7 +474,7 @@ describe('3. Dream Immutable Barrier, Scope Inference, Round-Robin Cursor & Hygi
       'project:agy-pet'
     );
     expect(
-      detectConcreteProjectScopeInText('See /Users/dev/devops/mymacs/agy-memloom/scripts/install.mjs')
+      detectConcreteProjectScopeInText('See /Users/dev/devops/monorepo/agy-memloom/scripts/install.mjs')
     ).toBe('project:agy-memloom');
   });
 

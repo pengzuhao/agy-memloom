@@ -398,24 +398,33 @@ describe('Reflector & ObservationalMemory Engine', () => {
     };
 
     try {
-      const observer = new Observer({
-        llm: { provider: 'openai', apiKey: 'sk-test-dummy' },
-        fetchImpl: spyFetch,
-        now: () => new Date('2026-12-23T12:00:00.000Z'),
-      });
-      const obs = await observer.observe([
-        { role: 'assistant', content: 'Root cause: stale DNS cache caused 502 errors.' },
-      ]);
-      expect(obs.length).toBeGreaterThanOrEqual(1);
-      expect(obs[0]!.priority).toBe('high');
+      for (const llm of [
+        { provider: 'openai' as const, apiKey: 'sk-test-dummy' },
+        {
+          provider: 'ollama' as const,
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          model: 'qwen2.5:7b',
+        },
+      ]) {
+        const observer = new Observer({
+          llm,
+          fetchImpl: spyFetch,
+          now: () => new Date('2026-12-23T12:00:00.000Z'),
+        });
+        const obs = await observer.observe([
+          { role: 'assistant', content: 'Root cause: stale DNS cache caused 502 errors.' },
+        ]);
+        expect(obs.length).toBeGreaterThanOrEqual(1);
+        expect(obs[0]!.priority).toBe('high');
 
-      const reflector = new Reflector({
-        llm: { provider: 'openai', apiKey: 'sk-test-dummy' },
-        fetchImpl: spyFetch,
-        retainTailCount: 0,
-      });
-      const ref = await reflector.reflect('', obs);
-      expect(ref.reflectionSummary).toContain('stale DNS cache');
+        const reflector = new Reflector({
+          llm,
+          fetchImpl: spyFetch,
+          retainTailCount: 0,
+        });
+        const ref = await reflector.reflect('', obs);
+        expect(ref.reflectionSummary).toContain('stale DNS cache');
+      }
       expect(fetchCalls).toBe(0);
     } finally {
       if (prevZero === undefined) {

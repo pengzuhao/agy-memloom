@@ -290,7 +290,7 @@ describe('Bilingual i18n (Chinese Default + English Toggle)', () => {
     expect(t('zh', 'nav.inbox')).toBe('待审');
     expect(t('zh', 'nav.wiki')).toBe('整理与 Wiki');
     expect(t('zh', 'nav.settings')).toBe('导入与设置');
-    expect(t('zh', 'nav.remember')).toBe('+ 随手记');
+    expect(t('zh', 'nav.remember')).toBe('+ 新建');
     expect(t('zh', 'detail.attachChat')).toBe('加入对话');
     expect(t('zh', 'empty.card.scan.title')).toBe('扫描本机 Antigravity 对话');
     expect(t('en', 'nav.memories')).toBe('Memories');
@@ -1233,17 +1233,17 @@ describe('Inbox Smart Buckets & Focus Triage Helpers (src/mcp-app/client.ts)', (
     expect(getDefaultInboxRecTab([items[1]!, items[3]!])).toBe('discard');
     expect(getDefaultInboxRecTab([])).toBe('all');
 
-    // Descending score order in keep, discard, and all tabs
+    // Descending retention-value score order in keep, discard, and all tabs
     expect(filterAndSortInboxByRecTab(items, 'keep').map((i) => i.id)).toEqual(['k-high', 'k-mid']);
-    expect(filterAndSortInboxByRecTab(items, 'discard').map((i) => i.id)).toEqual(['d-high', 'd-low']);
-    expect(filterAndSortInboxByRecTab(items, 'all').map((i) => i.id)).toEqual(['k-high', 'd-high', 'k-mid', 'd-low']);
+    expect(filterAndSortInboxByRecTab(items, 'discard').map((i) => i.id)).toEqual(['d-low', 'd-high']);
+    expect(filterAndSortInboxByRecTab(items, 'all').map((i) => i.id)).toEqual(['k-high', 'k-mid', 'd-low', 'd-high']);
 
     // Mutually exclusive bulk targets when nothing is selected (NEVER mixes keep & discard!)
     const noSel = resolveInboxBulkActionTargets(items, 'all', new Set());
     expect(noSel.keepIsSelection).toBe(false);
     expect(noSel.discardIsSelection).toBe(false);
     expect(noSel.keepTargets.map((i) => i.id)).toEqual(['k-high', 'k-mid']);
-    expect(noSel.discardTargets.map((i) => i.id)).toEqual(['d-high', 'd-low']);
+    expect(noSel.discardTargets.map((i) => i.id)).toEqual(['d-low', 'd-high']);
 
     // When specific items are checked in the active tab, bulk action operates ONLY on checked items
     const withSel = resolveInboxBulkActionTargets(items, 'keep', new Set(['k-high']));
@@ -2151,5 +2151,26 @@ describe('Plan B Engineering Audit Scoreboard Console (src/mcp-app/views/scorebo
     expect(topHtml).toContain('data-sb-action="pin" data-sb-memory-id="mem-a2"');
     expect(topHtml).toContain('置顶');
     expect(topHtml).not.toMatch(/<[a-z][^>]*\son[a-z]+=/i);
+  });
+
+  it('localizes Dream summaries and audit reasons cleanly in zh and distinguishes conflict candidates from flagged hard conflicts', async () => {
+    const { localizeDreamSummary, localizeDreamReason } = await import('../src/mcp-app/modules/helpers.js');
+    const summary = localizeDreamSummary(
+      'Scanned 12 memories (10 active, 2 inbox): 1 date(s) normalized, 2 duplicate pair(s) (1 merged), 1 conflict(s), 0 expired archived, MEMORY.md 42 lines, 3 wiki page(s) compiled.',
+      'zh'
+    );
+    expect(summary).toContain('已扫描 12 条记忆（10 活跃、2 待审）');
+    expect(summary).toContain('1 处冲突候选');
+    expect(summary).not.toContain('Scanned ');
+    expect(summary).not.toContain('conflict(s)');
+
+    expect(localizeDreamReason('Compiled wiki page wiki/global.md (5 memories)', 'zh')).toBe(
+      '已编译主题页 wiki/global.md（5 条记忆）'
+    );
+    expect(t('zh', 'sb.dimHint.activity', { pct: 20, conflict: 0, stale: 0 })).toContain(
+      '已标硬冲突'
+    );
+    expect(t('zh', 'dream.zeroTokenToggleLabel')).toBe('规则整理 · AI 已熔断');
+    expect(t('en', 'dream.zeroTokenToggleLabel')).toBe('Rule-only · AI paused');
   });
 });

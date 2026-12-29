@@ -34,6 +34,7 @@ import {
   loadBootstrap,
   loadGraph,
   locateMemoryInGraph,
+  openWikiPage,
   runConnectorIngest,
   runSearch,
   selectMemory,
@@ -105,6 +106,19 @@ function handleRootInput(ev: Event): void {
 
   if (target.id === 'ml-wiki-doc-editor') {
     state.wikiDocDraft = target.value;
+    return;
+  }
+
+  if (target.id === 'ml-wiki-toc-filter') {
+    state.wikiTocFilter = target.value;
+    const needle = target.value.trim().toLowerCase();
+    const tocList = target.closest('.ml-wiki-toc-desktop')?.querySelectorAll<HTMLButtonElement>('.ml-wiki-toc-list .ml-wiki-toc-link');
+    if (tocList) {
+      tocList.forEach((btnEl) => {
+        const hay = btnEl.dataset.wikiTocLabel ?? '';
+        btnEl.style.display = !needle || hay.includes(needle) ? '' : 'none';
+      });
+    }
     return;
   }
 
@@ -195,6 +209,27 @@ function handleRootChange(ev: Event): void {
   if (target.id === 'ml-scope-select') {
     state.filterScope = target.value;
     void runSearch();
+    return;
+  }
+
+  if (target.id === 'ml-wiki-toc-select') {
+    state.wikiActiveChapterId = target.value || null;
+    uiHooks.render();
+    return;
+  }
+
+  if (target.id === 'ml-wiki-raw-doc-select') {
+    if (target.value) {
+      void openWikiPage(target.value);
+    } else {
+      void openWikiPage('memory-md');
+    }
+    return;
+  }
+
+  if (target.id === 'ml-sb-scope-select') {
+    state.scoreboardScopeFilter = target.value || 'all';
+    uiHooks.render();
     return;
   }
 

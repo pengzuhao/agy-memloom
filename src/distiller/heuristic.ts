@@ -943,7 +943,7 @@ function resolveExplicitScopedProject(
     return null;
   }
 
-  // Named repo right after scoping phrase (e.g. "仅在 memloom 仓库...", "only in memloom repo", "scoped to ferret9")
+  // Named repo right after scoping phrase (e.g. "仅在 memloom 仓库...", "only in memloom repo", "scoped to vaultctl")
   const zhNamedMatch = text.match(
     /(?:仅在|只在|仅限)\s*`?([a-zA-Z0-9][a-zA-Z0-9._-]{1,39})`?(?:\s*(?:仓库|项目|工程|目录|代码库|repo|project))?/i
   );

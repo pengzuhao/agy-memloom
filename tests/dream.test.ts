@@ -54,6 +54,7 @@ import {
 } from '../src/vault/index.js';
 import { detectConflictReason } from '../src/dream/consolidator/conflict.js';
 import { gatherPairSignals } from '../src/dream/consolidator/dedup.js';
+import { runOptionalLlmConsolidationPass } from '../src/dream/consolidator/llm-pass.js';
 import {
   evaluateStage2AgentGate,
   evaluateTwoStageDreamGate,
@@ -2203,6 +2204,21 @@ describe('Two-Stage 0-Token/Agent Funnel, Circuit Breakers & Unified Hook Switch
     });
     expect(blockedZeroToken.skipped).toBe(true);
     expect(blockedZeroToken.skipReason).toMatch(/MEMLOOM_ZERO_TOKEN_MODE/i);
+
+    // Direct call to runOptionalLlmConsolidationPass also enforces zero-token kill switch (0 fetch calls)
+    let llmPassFetchCalls = 0;
+    const llmPassBlocked = await runOptionalLlmConsolidationPass(
+      await vault.list(),
+      { provider: 'openai', apiKey: 'sk-test-dummy', model: 'gpt-4o-mini' },
+      new Set(),
+      async () => {
+        llmPassFetchCalls += 1;
+        throw new Error('fetch MUST NOT be called in MEMLOOM_ZERO_TOKEN_MODE=1');
+      }
+    );
+    expect(llmPassFetchCalls).toBe(0);
+    expect(llmPassBlocked.enhanced).toBe(false);
+    expect(llmPassBlocked.error).toMatch(/MEMLOOM_ZERO_TOKEN_MODE/i);
   });
 
   it('Fix #3 & #4: dream-gate.mjs skips Stage 2 under ZERO_TOKEN_MODE / disabled agent, and turn-prefetch.mjs + session-capture.mjs honor feature switches', async () => {
@@ -2343,7 +2359,7 @@ describe('Two-Stage 0-Token/Agent Funnel, Circuit Breakers & Unified Hook Switch
     await seedMemory(vault, {
       id: 'lesson-truly-project-coupled',
       title: 'MemLoom service rollback resync',
-      content: 'In /Users/penghao/Desktop/devops/mymacs/memloom/src/service.ts, force full sync after rollback.',
+      content: 'In /workspace/demo-app/src/service.ts, force full sync after rollback.',
       type: 'lesson',
       scope: 'project:memloom',
     });

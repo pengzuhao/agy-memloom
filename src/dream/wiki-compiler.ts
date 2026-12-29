@@ -241,8 +241,9 @@ function formatIndexBullet(entry: MemoryEntry, compact = false): string {
   const title =
     sanitizeIndexText(entry.title, maxTitle) || sanitizeIndexText(entry.id, maxTitle);
   const safePath = sanitizeIndexPath(entry.filePath);
+  const trustTag = entry.trustLevel === 'auto' ? ' [auto]' : '';
   if (compact) {
-    return `- [${entry.type}] **${title}** ([↗](${safePath}))`;
+    return `- [${entry.type}]${trustTag} **${title}** ([↗](${safePath}))`;
   }
   const summary = extractConciseSummary(entry, 52);
   const date = toIsoDate(entry.validFrom ?? entry.updatedAt);
@@ -251,7 +252,7 @@ function formatIndexBullet(entry: MemoryEntry, compact = false): string {
       ? ` — ${summary}`
       : '';
   const suffix = date ? `[↗](${safePath}) ${date}` : `[↗](${safePath})`;
-  return `- [${entry.type}] **${title}**${summaryPart} (${suffix})`;
+  return `- [${entry.type}]${trustTag} **${title}**${summaryPart} (${suffix})`;
 }
 
 const MEMORY_MD_LINK_RE =
