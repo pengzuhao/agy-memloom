@@ -236,15 +236,20 @@ function sortMemoriesByImportance(entries: MemoryEntry[]): MemoryEntry[] {
   });
 }
 
-function formatIndexBullet(entry: MemoryEntry): string {
-  const title = sanitizeIndexText(entry.title, 46) || sanitizeIndexText(entry.id, 46);
+function formatIndexBullet(entry: MemoryEntry, compact = false): string {
+  const maxTitle = compact ? 38 : 46;
+  const title =
+    sanitizeIndexText(entry.title, maxTitle) || sanitizeIndexText(entry.id, maxTitle);
+  const safePath = sanitizeIndexPath(entry.filePath);
+  if (compact) {
+    return `- [${entry.type}] **${title}** ([↗](${safePath}))`;
+  }
   const summary = extractConciseSummary(entry, 52);
   const date = toIsoDate(entry.validFrom ?? entry.updatedAt);
   const summaryPart =
     summary && !isSummaryRepeatingTitle(title, summary)
       ? ` — ${summary}`
       : '';
-  const safePath = sanitizeIndexPath(entry.filePath);
   const suffix = date ? `[↗](${safePath}) ${date}` : `[↗](${safePath})`;
   return `- [${entry.type}] **${title}**${summaryPart} (${suffix})`;
 }
@@ -435,45 +440,76 @@ export function buildMemoryMd(
     selected: PreparedBullet[];
   }
 
-  const prepareBullets = (entries: MemoryEntry[]): PreparedBullet[] =>
+  const prepareBullets = (entries: MemoryEntry[], compact: boolean): PreparedBullet[] =>
     entries.map((entry) => {
-      const line = formatIndexBullet(entry);
+      const line = formatIndexBullet(entry, compact);
       return { entry, line, bytes: utf8Bytes(line) + 1 }; // +1 for leading '\n'
     });
 
-  const sections: SectionPlan[] = [];
-  if (globalEntries.length > 0) {
-    const globalWiki = wikiSlugs?.get('global');
-    const wikiSuffix = globalWiki ? ` — [Wiki](wiki/${globalWiki}.md)` : '';
-    const headingLines = [
-      '',
-      `## Global Rules & Preferences (${globalEntries.length})${wikiSuffix}`,
-      '',
-    ];
-    sections.push({
-      headingLines,
-      headingBytes: utf8Bytes(`\n${headingLines.join('\n')}`),
-      entries: prepareBullets(globalEntries),
-      selected: [],
-    });
-  }
-
-  if (orderedScopes.length > 0) {
-    orderedScopes.forEach(([scope, entries], idx) => {
-      const slug = wikiSlugs?.get(scope);
-      const wikiSuffix = slug ? ` — [Wiki](wiki/${slug}.md)` : '';
-      const safeScope = sanitizeIndexText(scope, 40) || scope;
-      const headingLines =
-        idx === 0
-          ? ['', '## Project & Topic Scopes', '', `### ${safeScope} (${entries.length})${wikiSuffix}`, '']
-          : ['', `### ${safeScope} (${entries.length})${wikiSuffix}`, ''];
-      sections.push({
+  const buildSectionPlans = (compact: boolean): SectionPlan[] => {
+    const plans: SectionPlan[] = [];
+    if (globalEntries.length > 0) {
+      const globalWiki = wikiSlugs?.get('global');
+      const wikiSuffix = globalWiki ? ` — [Wiki](wiki/${globalWiki}.md)` : '';
+      const headingLines = [
+        '',
+        `## Global Rules & Preferences (${globalEntries.length})${wikiSuffix}`,
+        '',
+      ];
+      plans.push({
         headingLines,
         headingBytes: utf8Bytes(`\n${headingLines.join('\n')}`),
-        entries: prepareBullets(entries),
+        entries: prepareBullets(globalEntries, compact),
         selected: [],
       });
-    });
+    }
+
+    if (orderedScopes.length > 0) {
+      orderedScopes.forEach(([scope, entries], idx) => {
+        const slug = wikiSlugs?.get(scope);
+        const wikiSuffix = slug ? ` — [Wiki](wiki/${slug}.md)` : '';
+        const safeScope = sanitizeIndexText(scope, 40) || scope;
+        const headingLines =
+          idx === 0
+            ? ['', '## Project & Topic Scopes', '', `### ${safeScope} (${entries.length})${wikiSuffix}`, '']
+            : ['', `### ${safeScope} (${entries.length})${wikiSuffix}`, ''];
+        plans.push({
+          headingLines,
+          headingBytes: utf8Bytes(`\n${headingLines.join('\n')}`),
+          entries: prepareBullets(entries, compact),
+          selected: [],
+        });
+      });
+    }
+    return plans;
+  };
+
+  let sections = buildSectionPlans(false);
+  const fullTotalBytes = sections.reduce(
+    (sum, s) => sum + s.headingBytes + s.entries.reduce((b, e) => b + e.bytes, 0),
+    0
+  );
+  // Adaptive density: when full title+summary+date bullets would exceed the byte cap,
+  // switch to compact bullets and reserve headroom so the L1 index stays healthy (<85%)
+  // with an explicit omission footer pointing to wiki/<scope>.md instead of jamming at 97-99%.
+  if (fullTotalBytes > remainingByteBudget && totalActive > 0) {
+    sections = buildSectionPlans(true);
+    const compactTotalBytes = sections.reduce(
+      (sum, s) => sum + s.headingBytes + s.entries.reduce((b, e) => b + e.bytes, 0),
+      0
+    );
+    const healthyTargetTotal = Math.floor(maxBytes * 0.82);
+    if (
+      maxBytes >= 1024 &&
+      headerBytes + compactTotalBytes + (includeWikiFooter ? wikiFooterBytes : 0) + trailingNewlineBytes >
+        healthyTargetTotal
+    ) {
+      const healthyBudget = Math.max(
+        256,
+        healthyTargetTotal - headerBytes - reservedFooterBytes
+      );
+      remainingByteBudget = Math.min(remainingByteBudget, healthyBudget);
+    }
   }
 
   // Round-robin line & byte allocation across sections so all scopes get fair representation

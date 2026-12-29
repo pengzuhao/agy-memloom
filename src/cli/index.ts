@@ -480,6 +480,11 @@ export function createCliProgram(): Command {
         console.log(`Saved [${entry.status}] ${entry.id}`);
         console.log(`  Title: ${entry.title}`);
         console.log(`  File:  ${entry.filePath}`);
+        if (entry.status === 'active' && (entry.trustLevel ?? 'auto') === 'auto') {
+          console.log(
+            `  Trust: auto (excluded from default auto-prefetch). To enable auto-prefetch, pass --trust verified or run: memloom approve ${entry.id}`
+          );
+        }
         if (similar.length > 0) {
           console.log('  Similar existing memories:');
           for (const s of similar.slice(0, 3)) {

@@ -3396,7 +3396,8 @@ export class MemLoomEngine {
     try {
       const content = await fs.readFile(this.vault.paths.memoryMdFile, 'utf8');
       memoryMdBytes = Buffer.byteLength(content, 'utf8');
-      memoryMdLines = content.length === 0 ? 0 : content.split('\n').length;
+      const stripped = content.replace(/\r?\n$/, '');
+      memoryMdLines = stripped.length === 0 ? 0 : stripped.split(/\r?\n/).length;
     } catch {
       memoryMdLines = 0;
       memoryMdBytes = 0;

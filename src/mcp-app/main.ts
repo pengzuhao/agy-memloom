@@ -33,7 +33,7 @@ import {
   renderGraphViewSlots,
   syncGraphCanvas,
 } from './views/graph.js';
-import { renderImportView } from './views/inbox.js';
+import { renderImportView, renderInboxView } from './views/inbox.js';
 import { renderMemoriesView } from './views/memories.js';
 import {
   renderListPaneOnly,
@@ -81,11 +81,9 @@ export function render(): void {
       nonGraphSlot.innerHTML = `<div class="ml-boot"><div class="ml-spinner" aria-hidden="true"></div><span>${ht('boot.loading')}</span></div>`;
     } else if (state.view === 'memories') {
       nonGraphSlot.innerHTML = renderMemoriesView();
-    } else if (state.view === 'inbox' || state.view === 'import') {
-      if (state.view === 'inbox') {
-        state.view = 'import';
-        state.importSubView = 'inbox';
-      }
+    } else if (state.view === 'inbox') {
+      nonGraphSlot.innerHTML = renderInboxView();
+    } else if (state.view === 'import') {
       nonGraphSlot.innerHTML = renderImportView();
     } else if (state.view === 'wiki') {
       nonGraphSlot.innerHTML = renderWikiView();

@@ -158,8 +158,12 @@ export function getVisibleMemories(
   lookup: ReturnType<typeof buildMemoryTopicLookup>
 ): AppMemorySummary[] {
   return state.memories.filter((m) => {
-    if (state.filterGovernance === 'needsReview' && !m.needsReview) return false;
-    if (state.filterGovernance === 'pinned' && !m.pinned) return false;
+    if (state.filterGovernance === 'needsReview' && !(m.status === 'active' && m.needsReview)) {
+      return false;
+    }
+    if (state.filterGovernance === 'pinned' && !(m.status === 'active' && m.pinned)) {
+      return false;
+    }
     if (state.filterTopic) {
       const resolved = lookup.byMemoryId.get(m.id);
       const cid = m.cluster || resolved?.id || m.scope || 'global';

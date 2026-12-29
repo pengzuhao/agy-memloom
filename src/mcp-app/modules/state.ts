@@ -64,7 +64,6 @@ import type {
 } from '../types.js';
 import {
   DEFAULT_APP_VIEW,
-  DEFAULT_INBOX_VIEW_MODE,
   type OrganizeRunFilter,
 } from './helpers.js';
 
@@ -75,7 +74,6 @@ export interface ToastItem {
 }
 
 export type SettingsTab = 'general' | 'embeddings' | 'diagnostics';
-export type InboxViewMode = 'focus' | 'list';
 export type WikiViewMode = 'handbook' | 'raw';
 
 export type ModalKind =
@@ -163,8 +161,6 @@ export interface AppState {
   inboxRecTab: InboxRecTab;
   inboxRecTabTouched: boolean;
   inboxBucket: 'all' | InboxBucket;
-  inboxViewMode: InboxViewMode;
-  inboxViewTouchedByUser: boolean;
   inboxActiveId: string | null;
   inboxConfirmCancel: boolean;
   inboxPendingConfirm: null | {
@@ -173,9 +169,6 @@ export interface AppState {
     isSelection: boolean;
   };
   inboxAnalyzing: boolean;
-  inboxFocusSnippetOpen: boolean;
-  inboxFocusTotal: number;
-  inboxFocusDone: number;
   inboxFocusIndex: number;
   inboxSelectedIds: Set<string>;
   inboxEditingId: string | null;
@@ -409,15 +402,10 @@ export const state: AppState = {
   inboxRecTab: 'keep',
   inboxRecTabTouched: false,
   inboxBucket: 'all',
-  inboxViewMode: DEFAULT_INBOX_VIEW_MODE,
-  inboxViewTouchedByUser: false,
   inboxActiveId: null,
   inboxConfirmCancel: false,
   inboxPendingConfirm: null,
   inboxAnalyzing: false,
-  inboxFocusSnippetOpen: false,
-  inboxFocusTotal: 0,
-  inboxFocusDone: 0,
   inboxFocusIndex: 0,
   inboxSelectedIds: new Set(),
   inboxEditingId: null,

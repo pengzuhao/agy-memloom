@@ -48,7 +48,6 @@ import {
 import { errMsg, renderDetailOrAll, showToast, tr } from './dom.js';
 import {
   filterAndSortInboxByRecTab,
-  hasHighConfidenceSimilar,
 } from './helpers.js';
 import { getEffectiveGraphInput, getEffectiveInboxRecTab } from './selectors.js';
 import { state, uiHooks, uiRefs } from './state.js';
@@ -454,7 +453,7 @@ function handleRootSubmit(ev: SubmitEvent): void {
           showToast(state.importBanner.text);
           await loadBootstrap(false);
           if (res.created > 0) {
-            state.view = 'import';
+            state.view = 'inbox';
             state.importSubView = 'inbox';
             if (!state.inboxActiveId && state.inboxItems.length > 0 && window.innerWidth >= 860) {
               state.inboxActiveId =
@@ -499,7 +498,7 @@ function handleRootSubmit(ev: SubmitEvent): void {
         showToast(state.importBanner.text);
         await loadBootstrap(false);
         if (res.created > 0) {
-          state.view = 'import';
+          state.view = 'inbox';
           state.importSubView = 'inbox';
           if (!state.inboxActiveId && state.inboxItems.length > 0 && window.innerWidth >= 860) {
             state.inboxActiveId =
@@ -781,8 +780,7 @@ function handleWindowKeydown(ev: KeyboardEvent): void {
 
   const target = ev.target as HTMLElement | null;
   if (
-    state.view === 'import' &&
-    state.importSubView === 'inbox' &&
+    state.view === 'inbox' &&
     !state.modal &&
     !state.inboxEditingId &&
     !state.inboxBusy &&
@@ -793,74 +791,39 @@ function handleWindowKeydown(ev: KeyboardEvent): void {
     !ev.altKey
   ) {
     const key = ev.key.toLowerCase();
-
-    if (state.inboxViewMode === 'focus') {
-      const queue = filterAndSortInboxByRecTab(state.inboxItems, state.inboxRecTab);
-      const current = queue[0];
-      if (!current) return;
-
-      if (ev.key === 'ArrowLeft' || key === 'r') {
+    const filtered = filterAndSortInboxByRecTab(state.inboxItems, state.inboxRecTab);
+    if (filtered.length === 0) return;
+    if (key === 'j') {
+      ev.preventDefault();
+      state.inboxFocusIndex = moveFocusIndex(state.inboxFocusIndex, 1, filtered.length);
+      state.inboxActiveId = filtered[state.inboxFocusIndex]?.id ?? state.inboxActiveId;
+      uiHooks.render();
+    } else if (key === 'k') {
+      ev.preventDefault();
+      state.inboxFocusIndex = moveFocusIndex(state.inboxFocusIndex, -1, filtered.length);
+      state.inboxActiveId = filtered[state.inboxFocusIndex]?.id ?? state.inboxActiveId;
+      uiHooks.render();
+    } else if (key === 'a') {
+      const focused =
+        filtered.find((i) => i.id === state.inboxActiveId) ?? filtered[state.inboxFocusIndex];
+      if (focused) {
         ev.preventDefault();
-        void handleTriage([current.id], 'reject');
-        return;
+        void handleTriage([focused.id], 'approve');
       }
-      if (ev.key === 'ArrowRight' || key === 'a') {
+    } else if (key === 'r') {
+      const focused =
+        filtered.find((i) => i.id === state.inboxActiveId) ?? filtered[state.inboxFocusIndex];
+      if (focused) {
         ev.preventDefault();
-        void handleTriage([current.id], 'approve');
-        return;
+        void handleTriage([focused.id], 'reject');
       }
-      if (key === 'm' && hasHighConfidenceSimilar(current)) {
+    } else if (key === 'e') {
+      const focused =
+        filtered.find((i) => i.id === state.inboxActiveId) ?? filtered[state.inboxFocusIndex];
+      if (focused) {
         ev.preventDefault();
-        void mergeInboxIntoActive(current);
-        return;
-      }
-      if (ev.key === ' ') {
-        ev.preventDefault();
-        state.inboxFocusSnippetOpen = !state.inboxFocusSnippetOpen;
+        state.inboxEditingId = focused.id;
         uiHooks.render();
-        return;
-      }
-      if (key === 'e') {
-        ev.preventDefault();
-        state.inboxEditingId = current.id;
-        uiHooks.render();
-        return;
-      }
-    } else {
-      const filtered = filterAndSortInboxByRecTab(state.inboxItems, state.inboxRecTab);
-      if (filtered.length === 0) return;
-      if (key === 'j') {
-        ev.preventDefault();
-        state.inboxFocusIndex = moveFocusIndex(state.inboxFocusIndex, 1, filtered.length);
-        state.inboxActiveId = filtered[state.inboxFocusIndex]?.id ?? state.inboxActiveId;
-        uiHooks.render();
-      } else if (key === 'k') {
-        ev.preventDefault();
-        state.inboxFocusIndex = moveFocusIndex(state.inboxFocusIndex, -1, filtered.length);
-        state.inboxActiveId = filtered[state.inboxFocusIndex]?.id ?? state.inboxActiveId;
-        uiHooks.render();
-      } else if (key === 'a') {
-        const focused =
-          filtered.find((i) => i.id === state.inboxActiveId) ?? filtered[state.inboxFocusIndex];
-        if (focused) {
-          ev.preventDefault();
-          void handleTriage([focused.id], 'approve');
-        }
-      } else if (key === 'r') {
-        const focused =
-          filtered.find((i) => i.id === state.inboxActiveId) ?? filtered[state.inboxFocusIndex];
-        if (focused) {
-          ev.preventDefault();
-          void handleTriage([focused.id], 'reject');
-        }
-      } else if (key === 'e') {
-        const focused =
-          filtered.find((i) => i.id === state.inboxActiveId) ?? filtered[state.inboxFocusIndex];
-        if (focused) {
-          ev.preventDefault();
-          state.inboxEditingId = focused.id;
-          uiHooks.render();
-        }
       }
     }
   }

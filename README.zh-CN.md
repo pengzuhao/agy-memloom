@@ -37,9 +37,9 @@
 > 可在浏览器中打开交互式架构图 [`docs/architecture/memloom-architecture.html`](docs/architecture/memloom-architecture.html)（矢量版本：[浅色 SVG](docs/architecture/memloom-architecture.light.svg) · [深色 SVG](docs/architecture/memloom-architecture.dark.svg)）。完整设计说明见 [`docs/architecture.md`](docs/architecture.md)。
 
 **一眼看懂：**
-- **三大入口统一收口**：CLI（`memloom`）、MCP Stdio + 内置 UI 面板（14 Tools / 3 Resources）与本地 Web UI（`127.0.0.1:4317`）统一调用 `MemLoomEngine`（`src/service.ts`）。
+- **三大入口统一收口**：CLI（`memloom`）、MCP Stdio + 内置 UI 面板（`54` Tools：`16 memory_*` + `1 open_memloom` + `37 app_*` / `6` Resources）与本地 Web UI（`127.0.0.1:4317`）统一调用 `MemLoomEngine`（`src/service.ts`）。
 - **四大纯本地子系统**：多源采集与密钥脱敏、FTS5+向量混合检索与 MINJA 安全预取、离线 Dream 与 Wiki 编译、长会话观测记忆（`Observer` + `Reflector`）。
-- **Markdown 为唯一事实来源**：`<vault>/memories/`、`inbox/`、`MEMORY.md` 永久可读；`.memloom/index.sqlite`（SQLite WASM）随时可用 `memloom reindex` 全量重建。
+- **Markdown 为唯一事实来源**：`<vault>/memories/`、`inbox/`、`MEMORY.md` 永久可读；`.memloom/index.sqlite`（优先使用 `better-sqlite3`，缺失时零编译回退 `node-sqlite3-wasm`）随时可用 `memloom reindex` 全量重建。
 
 ---
 
@@ -55,7 +55,7 @@
 
 1. **增量采集与脱敏**：连接器从本地文档、Agent 会话、PDF 或经 SSRF 校验的网页增量拉取内容，自动脱敏密钥并打上信任标记（`verified` / `auto` / `untrusted`）。
 2. **收件箱审阅与原子落盘**：自动提炼的候选先暂存 `inbox/` 待人工确认；确认或主动保存的记忆以原子写入落盘 `<vault>/memories/*.md`，同时记录双时间轴（`validFrom` / `validTo`）。
-3. **混合索引实时同步**：每次落盘即时同步至本地 SQLite WASM（FTS5 全文 + 向量 Embedding）。
+3. **混合索引实时同步**：每次落盘即时同步至本地 SQLite（优先 `better-sqlite3`、`node-sqlite3-wasm` 零编译回退，FTS5 全文 + 向量 Embedding）。
 4. **三层召回与 MINJA 门禁**：Agent 按 L1 目录 → L2 混合检索/时间回溯 → L3 正文逐层加载；异步预取严格拦截 `inbox` / `untrusted` / `superseded`，防止上下文投毒。
 5. **离线 Dream 与 Wiki 编译**：`memloom dream` 规范化相对日期、标记重复与冲突、重建 `<=200` 行 `MEMORY.md` 并编译 `<vault>/wiki/<scope>.md`。
 
@@ -170,7 +170,7 @@ npm run build
 npm run install:agy-plugin -- --init-vault
 ```
 
-插件目录 [`plugins/antigravity/`](./plugins/antigravity/README.md) 内置了 `plugin.json`、`assets/logo.svg`、`mcp_config.json`（暴露 `open_memloom` 面板入口、14 个模型侧 `memory_*` 工具与 21 个隐藏的 `app_*` 面板工具，支持默认中文 + 英文切换）、三层渐进式召回规则（`rules/AGENTS.md`）、收件箱整理技能（`skills/memloom-triage/SKILL.md`）以及适配桌面 GUI 环境的生命周期 Hook（`hooks.json`）。Cursor 与 Claude Code 配置方式同样见该文档。
+插件目录 [`plugins/antigravity/`](./plugins/antigravity/README.md) 内置了 `plugin.json`、`assets/logo.svg`、`mcp_config.json`（暴露 `open_memloom` 面板入口、16 个模型侧 `memory_*` 工具与 37 个隐藏的 `app_*` 面板工具，共 54 Tools / 6 Resources，支持默认中文 + 英文切换）、三层渐进式召回规则（`rules/AGENTS.md`）、收件箱整理技能（`skills/memloom-triage/SKILL.md`）以及适配桌面 GUI 环境的生命周期 Hook（`hooks.json`）。Cursor 与 Claude Code 配置方式同样见该文档。
 
 ### 本地目录与第三方笔记软件导入（v0.4）
 

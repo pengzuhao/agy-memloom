@@ -99,10 +99,6 @@ export async function handleTriage(
     if (state.inboxEditingId && succeededIds.has(state.inboxEditingId)) {
       state.inboxEditingId = null;
     }
-    if (state.inboxViewMode === 'focus' && ids.length === 1) {
-      state.inboxFocusDone += 1;
-      state.inboxFocusSnippetOpen = false;
-    }
     state.graphLoadedOnce = false;
     await loadBootstrap(false);
   } catch (err: unknown) {
@@ -167,12 +163,6 @@ export async function executePendingInboxConfirm(): Promise<void> {
   const { action, ids } = pending;
   state.inboxPendingConfirm = null;
   await handleTriage(ids, action);
-  if (state.inboxViewMode === 'focus') {
-    state.inboxFocusDone = 0;
-    state.inboxFocusTotal = filterAndSortInboxByRecTab(state.inboxItems, state.inboxRecTab).length;
-    state.inboxFocusSnippetOpen = false;
-    uiHooks.render();
-  }
 }
 
 export async function handleBucketBatchTriage(action: 'approve' | 'reject'): Promise<void> {
@@ -203,10 +193,6 @@ export async function mergeInboxIntoActive(item: AppInboxItem): Promise<void> {
     });
     showToast(tr('toast.merged', { title: res.memory.title }));
     state.inboxSelectedIds.delete(item.id);
-    if (state.inboxViewMode === 'focus') {
-      state.inboxFocusDone += 1;
-      state.inboxFocusSnippetOpen = false;
-    }
     state.graphLoadedOnce = false;
     await loadBootstrap(false);
   } catch (err: unknown) {
@@ -508,6 +494,10 @@ export async function toggleAutoDreamEnabled(): Promise<void> {
 
 export async function runHeliumDeepDream(): Promise<void> {
   if (state.dreamBusy) return;
+  if (state.zeroTokenMode) {
+    showToast(tr('switches.zeroTokenBanner'), true);
+    return;
+  }
   if (state.dreamLock) {
     showToast(
       tr('dream.lockedToast', { mode: getLockModeLabel(state.dreamLock) }),
@@ -623,13 +613,6 @@ export function getPaletteActions(): CommandPaletteAction[] {
       category: 'Navigation',
     },
     {
-      id: 'inbox:focus',
-      label: tr('palette.inbox.focus'),
-      hint: `${state.inboxItems.length}`,
-      keywords: 'inbox focus triage fast approve 待确认 专注 快审',
-      category: 'Navigation',
-    },
-    {
       id: 'action:new',
       label: tr('palette.act.new'),
       hint: tr('palette.act.newHint'),
@@ -728,12 +711,6 @@ export async function executePaletteAction(action: CommandPaletteAction): Promis
     switchGraphMode(mode);
     return;
   }
-  if (action.id === 'inbox:focus') {
-    state.inboxViewMode = 'focus';
-    state.inboxViewTouchedByUser = true;
-    switchToView('inbox');
-    return;
-  }
   if (action.id === 'action:new') {
     state.modal = { type: 'create' };
     uiHooks.render();
@@ -793,14 +770,12 @@ export function switchGraphMode(mode: GraphViewMode): void {
 }
 
 export function switchToView(view: AppView, explicitImportSub?: 'add' | 'inbox'): void {
-  const pendingCount = state.stats?.inbox ?? state.inboxItems.length;
-  if (view === 'inbox') {
-    state.view = 'import';
+  if (view === 'inbox' || (view === 'import' && explicitImportSub === 'inbox')) {
+    state.view = 'inbox';
     state.importSubView = 'inbox';
   } else if (view === 'import') {
     state.view = 'import';
-    state.importSubView =
-      explicitImportSub ?? (pendingCount > 0 ? 'inbox' : 'add');
+    state.importSubView = 'add';
   } else {
     state.view = view;
   }
@@ -821,8 +796,7 @@ export function switchToView(view: AppView, explicitImportSub?: 'add' | 'inbox')
     if (firstId) void selectMemory(firstId, false);
   }
   if (
-    state.view === 'import' &&
-    state.importSubView === 'inbox' &&
+    state.view === 'inbox' &&
     !state.inboxActiveId &&
     state.inboxItems.length > 0 &&
     window.innerWidth >= 860

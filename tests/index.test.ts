@@ -2749,7 +2749,7 @@ describe('Anti-Bloat Governance — Incremental mtime+sha256 Sync, Bilingual FTS
       // beta-secret-leak & flagged-review-item are >30d old with 0 hits
       expect(health.zeroHit30dCount).toBe(2);
       expect(health.zeroHit30dRatio).toBeCloseTo(2 / 7, 3);
-      expect(health.memoryMdLines).toBe(4);
+      expect(health.memoryMdLines).toBe(3);
       expect(health.memoryMdBytes).toBeGreaterThan(0);
       expect(health.indexDbSizeBytes).toBeGreaterThan(0);
     } finally {

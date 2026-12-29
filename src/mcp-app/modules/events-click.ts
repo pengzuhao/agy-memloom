@@ -88,7 +88,6 @@ import {
   filterAndSortInboxByRecTab,
   filterDreamHistoryRuns,
   filterInboxByBucket,
-  getFocusTriageQueue,
   getObservationalSampleConversation,
   type OrganizeRunFilter,
 } from './helpers.js';
@@ -103,7 +102,6 @@ import {
   state,
   uiHooks,
   uiRefs,
-  type InboxViewMode,
   type SettingsTab,
   type WikiViewMode,
 } from './state.js';
@@ -735,10 +733,7 @@ function handleInboxClick(d: DOMStringMap): boolean {
     state.inboxRecTab = d.inboxRecTab as InboxRecTab;
     state.inboxRecTabTouched = true;
     state.inboxPendingConfirm = null;
-    state.inboxFocusSnippetOpen = false;
-    state.inboxFocusDone = 0;
     const visibleNow = filterAndSortInboxByRecTab(state.inboxItems, state.inboxRecTab);
-    state.inboxFocusTotal = visibleNow.length;
     state.inboxFocusIndex = 0;
     state.inboxActiveId = window.innerWidth >= 860 ? (visibleNow[0]?.id ?? null) : null;
     uiHooks.render();
@@ -753,9 +748,6 @@ function handleInboxClick(d: DOMStringMap): boolean {
   if (d.inboxBucket) {
     state.inboxBucket = d.inboxBucket as 'all' | InboxBucket;
     state.inboxPendingConfirm = null;
-    state.inboxFocusSnippetOpen = false;
-    state.inboxFocusDone = 0;
-    state.inboxFocusTotal = getFocusTriageQueue(state.inboxItems, state.inboxBucket).length;
     state.inboxFocusIndex = 0;
     const filteredNow = filterInboxByBucket(state.inboxItems, state.inboxBucket);
     state.inboxActiveId = window.innerWidth >= 860 ? (filteredNow[0]?.id ?? null) : null;
@@ -791,19 +783,6 @@ function handleInboxClick(d: DOMStringMap): boolean {
     return true;
   }
 
-  if (d.inboxMode) {
-    state.inboxViewMode = d.inboxMode as InboxViewMode;
-    state.inboxViewTouchedByUser = true;
-    state.inboxPendingConfirm = null;
-    state.inboxFocusSnippetOpen = false;
-    if (state.inboxViewMode === 'focus') {
-      state.inboxFocusDone = 0;
-      state.inboxFocusTotal = filterAndSortInboxByRecTab(state.inboxItems, state.inboxRecTab).length;
-    }
-    uiHooks.render();
-    return true;
-  }
-
   if (d.inboxBucketAction === 'approve' || d.inboxBucketAction === 'reject') {
     void handleBucketBatchTriage(d.inboxBucketAction);
     return true;
@@ -818,12 +797,6 @@ function handleInboxClick(d: DOMStringMap): boolean {
 
   if (d.inboxConfirmCancel) {
     void executePendingInboxConfirm();
-    return true;
-  }
-
-  if (d.focusToggleSnippet) {
-    state.inboxFocusSnippetOpen = !state.inboxFocusSnippetOpen;
-    uiHooks.render();
     return true;
   }
 

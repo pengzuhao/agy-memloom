@@ -1537,7 +1537,7 @@ describe('MemLoom End-to-End Verification', () => {
   );
 
   it(
-    'v2.1 Audit Regressions: OWASP HTTP hardening, symlink confinement, 9 secret formats, full CRUD/import/MCP 14 tools, CJK prefetch precision, and Dream session gate + URL/idiom safety',
+    'v2.1 Audit Regressions: OWASP HTTP hardening, symlink confinement, 9 secret formats, full CRUD/import/MCP tools, CJK prefetch precision, and Dream session gate + URL/idiom safety',
     async () => {
       const auditVault = path.join(tmpRoot, 'audit-v21-vault');
       await runCliJson(['init', '--dir', auditVault, '--json']);
@@ -1928,7 +1928,7 @@ describe('MemLoom End-to-End Verification', () => {
         await started.close();
       }
 
-      // 5. MCP stdio v2.1+: all 14 memory_* tools + open_memloom + 20 app_* tools
+      // 5. MCP stdio: all 16 memory_* tools + open_memloom + 37 app_* tools (54 total)
       const transport = new StdioClientTransport({
         command: process.execPath,
         args: [CLI_PATH, 'mcp', '--dir', auditVault],
@@ -2367,7 +2367,7 @@ describe('MemLoom End-to-End Verification', () => {
   );
 
   it(
-    'v0.3 E2E: Native Antigravity MCP App protocol (open_memloom entrypoints, 20 app-only tools, ui://memloom/app.html CSP bundle) & cross-platform AGY plugin installer',
+    'v0.3 E2E: Native Antigravity MCP App protocol (open_memloom entrypoints, 37 app-only tools, ui://memloom/app.html CSP bundle) & cross-platform AGY plugin installer',
     async () => {
       const appVault = path.join(tmpRoot, 'v03-mcp-app-vault');
       await runCliJson(['init', '--dir', appVault, '--json']);
@@ -2384,7 +2384,7 @@ describe('MemLoom End-to-End Verification', () => {
       );
       await client.connect(transport);
       try {
-        // 1. Verify open_memloom & 20 app-only tools metadata
+        // 1. Verify open_memloom & 37 app-only tools metadata
         const { tools } = await client.listTools();
         const openTool = tools.find((t) => t.name === 'open_memloom') as any;
         expect(openTool).toBeDefined();

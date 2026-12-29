@@ -1,6 +1,6 @@
 # MemLoom Plugin for Antigravity, Cursor & Claude Code
 
-This directory packages MemLoom v0.3 as a 100%-spec native **Antigravity Plugin** with a built-in **Sidebar (`global`) & Side Pane (`aux_pane`) MCP App UI Panel**, along with ready-to-use MCP configurations for **Cursor**, **Claude Code**, and **Codex**.
+This directory packages MemLoom v0.8 as a 100%-spec native **Antigravity Plugin** with a built-in **Sidebar (`global`) & Side Pane (`aux_pane`) MCP App UI Panel**, along with ready-to-use MCP configurations for **Cursor**, **Claude Code**, and **Codex**.
 
 ## Contents
 
@@ -31,7 +31,7 @@ npm run install:agy-plugin -- --init-vault
 What the installer does automatically:
 
 - Copies the plugin bundle into `~/.gemini/config/plugins/memloom/` (override with `--target <dir>`, preview with `--dry-run`).
-- Generates `mcp_config.json` pointing directly to your stable `node` binary (preferring `/opt/homebrew/bin/node` over versioned Homebrew Cellar paths) and `dist/cli/index.js mcp` — exposing both all 14 `memory_*` agent tools and the native **MemLoom** Sidebar / Side Pane UI Panel (`open_memloom` -> `ui://memloom/app.html`).
+- Generates `mcp_config.json` pointing directly to your stable `node` binary (preferring `/opt/homebrew/bin/node` over versioned Homebrew Cellar paths) and `dist/cli/index.js mcp` — exposing all 16 `memory_*` agent tools, the native **MemLoom** Sidebar / Side Pane UI Panel (`open_memloom` -> `ui://memloom/app.html`), 37 hidden `app_*` UI tools (54 tools total), and 6 resources.
 - Writes `.memloom-runtime.json` alongside the installed plugin so all three shell hooks locate `node` and MemLoom cleanly even when Antigravity Desktop runs without Homebrew/nvm in `$PATH`.
 - Installs `rules/AGENTS.md` as the single deduplicated plugin rule and marks `hooks/*.sh` executable.
 

@@ -352,10 +352,11 @@ export function renderMemoriesView(): string {
   const totalCount = state.stats?.active ?? catalog.length;
   const timeActive = Boolean(state.asOf || state.includeSuperseded || state.memoriesFilterPopoverOpen);
 
-  const needsReviewCount =
-    state.health?.needsReviewCount ??
-    catalog.filter((m) => m.needsReview).length;
-  const pinnedCount = catalog.filter((m) => m.pinned).length;
+  const needsReviewCount = hasFullActiveCatalog
+    ? catalog.filter((m) => m.status === 'active' && m.needsReview).length
+    : (state.health?.needsReviewCount ??
+      catalog.filter((m) => m.status === 'active' && m.needsReview).length);
+  const pinnedCount = catalog.filter((m) => m.status === 'active' && m.pinned).length;
 
   const sidebarHtml = `<aside class="ml-mem-cat-pane ${state.memoriesCatOpen ? 'is-mobile-open' : ''}" aria-label="Memory categories"><div><div class="ml-cat-section-title">${ht('memories.catByType')}</div><div class="ml-cat-list"><button type="button" class="ml-cat-btn ${state.filterType === 'all' && state.filterGovernance === 'all' && !state.filterTopic ? 'is-active' : ''}" data-filter-type="all"><span class="ml-cat-btn-label"><span>${ht('memories.catAllMemories')}</span></span><span class="ml-cat-count">${totalCount}</span></button>${
     needsReviewCount > 0 || state.filterGovernance === 'needsReview'

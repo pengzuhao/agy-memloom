@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_APP_VIEW,
-  DEFAULT_INBOX_VIEW_MODE,
   buildAuditReportMarkdown,
   buildSaveWikiDocArgs,
   cleanTakeawayFallback,
@@ -20,7 +19,6 @@ import {
   formatKbCompact,
   formatReviewReason,
   getDefaultInboxRecTab,
-  getFocusTriageQueue,
   getInboxQuickActionTargets,
   getObservationalSampleConversation,
   getVisibleInboxBuckets,
@@ -289,7 +287,7 @@ describe('Bilingual i18n (Chinese Default + English Toggle)', () => {
     expect(t('zh', 'nav.graph')).toBe('图谱');
     expect(t('en', 'nav.graph')).toBe('Graph');
     expect(t('zh', 'nav.memories')).toBe('记忆库');
-    expect(t('zh', 'nav.inbox')).toBe('待确认');
+    expect(t('zh', 'nav.inbox')).toBe('待审');
     expect(t('zh', 'nav.wiki')).toBe('整理与 Wiki');
     expect(t('zh', 'nav.settings')).toBe('导入与设置');
     expect(t('zh', 'nav.remember')).toBe('+ 随手记');
@@ -1111,19 +1109,13 @@ describe('Inbox Smart Buckets & Focus Triage Helpers (src/mcp-app/client.ts)', (
     expect(filterInboxByBucket(items, 'chatter').map((i) => i.id)).toEqual(['c1']);
     expect(filterInboxByBucket(items, 'duplicate').map((i) => i.id)).toEqual(['d1', 'legacy-dup']);
 
-    // Focus Triage prioritizes recommended first in 'all' bucket, then falls back to duplicate
-    expect(getFocusTriageQueue(items, 'all').map((i) => i.id)).toEqual(['r1', 'r2', 'legacy-low']);
-    expect(getFocusTriageQueue([items[0]!, items[2]!], 'all').map((i) => i.id)).toEqual(['d1']);
-    expect(getFocusTriageQueue(items, 'duplicate').map((i) => i.id)).toEqual(['d1', 'legacy-dup']);
-
     expect(
       cleanTakeawayFallback(undefined, '> **Review Hint**: check me\nUse [WAL mode](memories/wal.md) <truncated 200 bytes>')
     ).toBe('Use WAL mode');
   });
 
-  it('defaults to memories view + inbox list mode, hides empty (0) buckets, and builds quick-action & wiki-edit payloads', () => {
+  it('defaults to memories view, hides empty (0) buckets, and builds quick-action & wiki-edit payloads', () => {
     expect(DEFAULT_APP_VIEW).toBe('memories');
-    expect(DEFAULT_INBOX_VIEW_MODE).toBe('list');
 
     // Only 1 non-empty bucket (e.g. 31 recommended, 0 duplicate, 0 chatter) -> hide redundant bucket tabs
     expect(getVisibleInboxBuckets({ all: 31, recommended: 31, duplicate: 0, chatter: 0 })).toEqual([]);

@@ -45,12 +45,16 @@ export function renderAutoDreamToggleBtnHtml(): string {
 }
 
 export function renderHeliumDreamBtnHtml(): string {
-  const dis = state.dreamBusy || state.dreamLock ? ' disabled' : '';
+  const isDisabled = state.dreamBusy || Boolean(state.dreamLock) || state.zeroTokenMode;
+  const dis = isDisabled ? ' disabled' : '';
+  const tooltipKey: I18nKey = state.zeroTokenMode
+    ? 'org.btnAiOrganizeZeroTokenTooltip'
+    : 'org.btnAiOrganizeTooltip';
   const heliumBtnLabel = state.dreamBusy
     ? escapeHtml(tr('wiki.working'))
     : `<span class="ml-label-full">${ht('org.btnAiOrganize')}</span><span class="ml-label-short">${ht('org.btnAiOrganizeShort')}</span>`;
   return btn(
-    `data-dream-helium="1" title="${at('org.btnAiOrganizeTooltip')}"${dis}`,
+    `data-dream-helium="1" title="${at(tooltipKey)}"${dis}`,
     heliumBtnLabel,
     'ml-btn-primary ml-btn-sm'
   );
@@ -236,7 +240,7 @@ export function renderOrganizeView(): string {
     state.dreamUnlockBusy
   );
 
-  const autonomyHintHtml = `<div class="ml-card-desc" style="margin:0;padding:6px 16px;font-size:11.5px;border-bottom:1px solid var(--b1);background:var(--bg1);">${ht('dream.autonomyHint')}</div>`;
+  const autonomyHintHtml = `<div class="ml-card-desc" style="margin:0;padding:6px 16px;font-size:11.5px;border-bottom:1px solid var(--b1);background:var(--bg1);">${ht(state.zeroTokenMode ? 'dream.autonomyHintZeroToken' : 'dream.autonomyHint')}</div>`;
 
   if (state.dreamHistory.length === 0) {
     const topNoticeHtml = state.dreamReport
@@ -248,7 +252,9 @@ export function renderOrganizeView(): string {
           buildMemoryTitleMap()
         )
       : renderDreamHeliumNoticeHtml();
-    return `${topControlBarHtml}${scoreboardHtml}${healthAndCircuitHtml}${lockBannerHtml}${autonomyHintHtml}${topNoticeHtml}<div class="ml-org-empty-wrap"><div class="ml-org-empty-card"><div class="ml-org-empty-icon" aria-hidden="true">✦</div><h3>${ht('org.emptyTitle')}</h3><p>${ht('org.emptyDesc')}</p><div class="ml-org-empty-actions">${btn(`data-run-dream="rule"${dis}`, ht('circuit.runRuleDream'))}${btn(`data-dream-helium="1"${dis}`, ht('org.emptyAiRun'), 'ml-btn-primary ml-btn-sm')}</div></div></div>`;
+    const heliumEmptyDis = state.dreamBusy || Boolean(state.dreamLock) || state.zeroTokenMode ? ' disabled' : '';
+    const heliumEmptyTitle = at(state.zeroTokenMode ? 'org.btnAiOrganizeZeroTokenTooltip' : 'org.btnAiOrganizeTooltip');
+    return `${topControlBarHtml}${scoreboardHtml}${healthAndCircuitHtml}${lockBannerHtml}${autonomyHintHtml}${topNoticeHtml}<div class="ml-org-empty-wrap"><div class="ml-org-empty-card"><div class="ml-org-empty-icon" aria-hidden="true">✦</div><h3>${ht('org.emptyTitle')}</h3><p>${ht('org.emptyDesc')}</p><div class="ml-org-empty-actions">${btn(`data-run-dream="rule"${dis}`, ht('circuit.runRuleDream'))}${btn(`data-dream-helium="1" title="${heliumEmptyTitle}"${heliumEmptyDis}`, ht('org.emptyAiRun'), 'ml-btn-primary ml-btn-sm')}</div></div></div>`;
   }
 
   const filteredRuns = filterDreamHistoryRuns(state.dreamHistory, state.organizeRunFilter);

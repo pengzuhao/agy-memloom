@@ -28,7 +28,6 @@ import type {
 
 export const HIGH_CONFIDENCE_DUPLICATE_THRESHOLD = 0.75;
 export const DEFAULT_APP_VIEW: AppView = 'memories';
-export const DEFAULT_INBOX_VIEW_MODE = 'list' as const;
 
 function buttonHtml(attrs: string, body: string, cls = 'ml-btn-sm'): string {
   return `<button type="button" class="ml-btn${cls ? ` ${cls}` : ''}" ${attrs}>${body}</button>`;
@@ -1238,24 +1237,6 @@ export function filterInboxByBucket<T extends Pick<AppInboxItem, 'bucket' | 'sim
 ): T[] {
   if (bucket === 'all') return items;
   return items.filter((item) => resolveInboxBucket(item) === bucket);
-}
-
-/** Build the ordered Focus Triage queue (prioritizes high-value recommended items first). */
-export function getFocusTriageQueue<T extends Pick<AppInboxItem, 'bucket' | 'similar'>>(
-  items: T[],
-  activeBucket: 'all' | InboxBucket
-): T[] {
-  if (activeBucket === 'duplicate') {
-    return items.filter((i) => resolveInboxBucket(i) === 'duplicate');
-  }
-  if (activeBucket === 'chatter') {
-    return items.filter((i) => resolveInboxBucket(i) === 'chatter');
-  }
-  const recommended = items.filter((i) => resolveInboxBucket(i) === 'recommended');
-  if (recommended.length > 0) return recommended;
-  const duplicates = items.filter((i) => resolveInboxBucket(i) === 'duplicate');
-  if (duplicates.length > 0) return duplicates;
-  return items;
 }
 
 /** Strip markdown noise, paths, and review hint banners into a crisp 1-line takeaway. */

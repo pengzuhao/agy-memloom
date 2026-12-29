@@ -80,6 +80,131 @@ function getDeltaMeta(delta: number): { cls: string; text: string } {
   return { cls: 'is-flat', text: '0' };
 }
 
+function getTrendPointLabel(label: string, lang: UiLanguage): string {
+  if (!label) return '';
+  if (label === 'Now') return t(lang, 'sb.trendNow');
+  return label;
+}
+
+function getLocalizedDimensionHint(d: ScoreboardDimensionScore, lang: UiLanguage): string {
+  const raw = d.hint || '—';
+  if (lang === 'en' || raw === '—') return raw;
+  const circuitText = (c: string) =>
+    c === 'broken'
+      ? t(lang, 'sb.circuit.broken')
+      : c === 'backoff'
+        ? t(lang, 'sb.circuit.backoff')
+        : t(lang, 'sb.circuit.healthy');
+  if (d.key === 'cleanliness') {
+    const m = raw.match(/(\d+)\s+hygiene,\s*(\d+)\s+pseudo-scope,\s*(\d+)\s+sparse kw/i);
+    if (m) {
+      return t(lang, 'sb.dimHint.cleanliness', { hygiene: m[1]!, pseudo: m[2]!, sparse: m[3]! });
+    }
+  } else if (d.key === 'trust') {
+    const mEmpty = raw.match(/0 auto edits yet;\s*circuit\s+(healthy|backoff|broken)/i);
+    if (mEmpty) {
+      return t(lang, 'sb.dimHint.trustEmpty', { circuit: circuitText(mEmpty[1]!.toLowerCase()) });
+    }
+    const m = raw.match(/(\d+\/\d+)\s+kept;\s*circuit\s+(healthy|backoff|broken)/i);
+    if (m) {
+      return t(lang, 'sb.dimHint.trust', { kept: m[1]!, circuit: circuitText(m[2]!.toLowerCase()) });
+    }
+  } else if (d.key === 'activity') {
+    const m = raw.match(/MEMORY\.md\s+(\d+)%,\s*(\d+)\s+conflict,\s*(\d+)\s+stale 90d/i);
+    if (m) {
+      return t(lang, 'sb.dimHint.activity', { pct: m[1]!, conflict: m[2]!, stale: m[3]! });
+    }
+  } else if (d.key === 'efficiency') {
+    const m = raw.match(/0-tok share\s+(\d+)%,\s*(\d+)\s+high-waste/i);
+    if (m) {
+      return t(lang, 'sb.dimHint.efficiency', { share: m[1]!, waste: m[2]! });
+    }
+  }
+  return raw;
+}
+
+function getLocalizedDeductionTitle(d: ScoreboardDeductionItem, lang: UiLanguage): string {
+  if (lang === 'en') return d.title;
+  switch (d.id) {
+    case 'cleanliness-hygiene':
+      return t(lang, 'sb.ded.hygiene.title');
+    case 'cleanliness-pseudo-scope':
+      return t(lang, 'sb.ded.pseudoScope.title');
+    case 'cleanliness-keywords':
+      return t(lang, 'sb.ded.keywords.title');
+    case 'trust-auto-undo':
+      return t(lang, 'sb.ded.autoUndo.title');
+    case 'trust-circuit':
+      return /backoff/i.test(d.title)
+        ? t(lang, 'sb.ded.circuitBackoff.title')
+        : t(lang, 'sb.ded.circuitBroken.title');
+    case 'activity-memory-md-cap':
+      return t(lang, 'sb.ded.memoryMdCap.title');
+    case 'activity-hard-conflicts':
+      return t(lang, 'sb.ded.hardConflicts.title');
+    case 'activity-stale-90d':
+      return t(lang, 'sb.ded.stale90d.title');
+    case 'efficiency-dream-budget':
+      return t(lang, 'sb.ded.dreamBudget.title');
+    case 'efficiency-prefetch-waste':
+      return t(lang, 'sb.ded.prefetchWaste.title');
+    default:
+      return d.title;
+  }
+}
+
+function getLocalizedDeductionSymptom(d: ScoreboardDeductionItem, lang: UiLanguage): string {
+  const raw = d.symptom;
+  if (lang === 'en') return raw;
+  switch (d.id) {
+    case 'cleanliness-hygiene': {
+      const m = raw.match(/^(\d+)\s+active item/i);
+      return m ? `${m[1]} 条活跃记忆包含失效 file:// 链接、<truncated> 截断标记或脏 "- " 标题前缀` : raw;
+    }
+    case 'cleanliness-pseudo-scope': {
+      const m = raw.match(/^(\d+)\s+active item/i);
+      return m ? `${m[1]} 条活跃记忆仍使用旧版伪 Scope（project:app/daemon/scripts）` : raw;
+    }
+    case 'cleanliness-keywords': {
+      const m = raw.match(/^(\d+\/\d+)\s+active item/i);
+      return m ? `${m[1]} 条活跃记忆的双语触发词少于 4 个` : raw;
+    }
+    case 'trust-auto-undo': {
+      const m = raw.match(/^(\d+\/\d+)\s+automated/i);
+      return m ? `${m[1]} 项自动 Gemini/LLM 改动需要手动撤销` : raw;
+    }
+    case 'activity-memory-md-cap': {
+      const m = raw.match(/at\s+(\d+)%\s+of cap\s*\((\d+\/\d+)\s+lines,\s*(\d+\/\d+)\s+bytes\)/i);
+      return m ? `MEMORY.md 已占上限 ${m[1]}%（${m[2]} 行，${m[3]} 字节）` : raw;
+    }
+    case 'activity-hard-conflicts': {
+      const m = raw.match(/^(\d+)\s+active memory/i);
+      return m ? `${m[1]} 条活跃记忆被标记为硬冲突（reviewKind="conflict"）` : raw;
+    }
+    case 'activity-stale-90d': {
+      const m = raw.match(/^(\d+\/\d+)\s+non-exempt/i);
+      return m ? `${m[1]} 条非豁免的 decision/lesson/fact 记忆近 90 天零命中` : raw;
+    }
+    case 'efficiency-dream-budget': {
+      const mOver = raw.match(/^(\d+)\s+Stage 2 run\(s\) exceeded\s+(\d+)\s+tokens;\s*Stage 1 0-token share is\s+(\d+)%/i);
+      if (mOver) {
+        return `${mOver[1]} 次二阶段整理超出 ${mOver[2]} token 预算；一阶段 0-Token 占比 ${mOver[3]}%`;
+      }
+      const mShare = raw.match(/0-token share is\s+(\d+)%/i);
+      if (mShare) {
+        return `一阶段 0-Token 占比 ${mShare[1]}%（目标 ≥ 50%）`;
+      }
+      return raw;
+    }
+    case 'efficiency-prefetch-waste': {
+      const m = raw.match(/^(\d+)\s+active memory/i);
+      return m ? `${m[1]} 条活跃记忆被注入 ≥ 5 次但采纳为 0` : raw;
+    }
+    default:
+      return raw;
+  }
+}
+
 /** Render the 7-run SVG trend sparkline using CSS vars and >= 12px SVG labels. */
 export function renderScoreboardSparklineSvg(
   trend: ScoreboardTrendPoint[],
@@ -132,7 +257,12 @@ export function renderScoreboardSparklineSvg(
   const coords = pts.map((p, idx) => {
     const x = Number((padL + (idx / (pts.length - 1)) * plotW).toFixed(1));
     const y = toY(p.score);
-    return { x, y, score: Math.round(clamp(p.score, 0, 100)), label: p.label || '' };
+    return {
+      x,
+      y,
+      score: Math.round(clamp(p.score, 0, 100)),
+      label: getTrendPointLabel(p.label || '', lang),
+    };
   });
 
   const polylinePoints = coords.map((c) => `${c.x},${c.y}`).join(' ');
@@ -202,7 +332,7 @@ function renderDimensionsHtml(dimensions: ScoreboardDimensionScore[], lang: UiLa
       )}" aria-label="${escapeAttr(
         getDimLabel(d.key, lang)
       )}"><div class="ml-sb-bar-fill ${tone}" style="width:${pct}%;"></div></div><div class="ml-sb-dim-hint">${escapeHtml(
-        d.hint || '—'
+        getLocalizedDimensionHint(d, lang)
       )}</div></div>`;
     })
     .join('');
@@ -291,8 +421,8 @@ function renderDeductionRowsHtml(
           : '';
       return `<tr><td><div class="ml-sb-issue-title"><span class="ml-sb-dim-pill">${escapeHtml(
         getDimLabel(d.category, lang)
-      )}</span><span>${escapeHtml(d.title)}</span></div><div class="ml-sb-issue-symptom">${escapeHtml(
-        d.symptom
+      )}</span><span>${escapeHtml(getLocalizedDeductionTitle(d, lang))}</span></div><div class="ml-sb-issue-symptom">${escapeHtml(
+        getLocalizedDeductionSymptom(d, lang)
       )}</div>${refHtml}</td><td><span class="ml-sb-scope-pill">${escapeHtml(
         d.scope || 'global'
       )}</span></td><td class="ml-sb-num"><span class="ml-sb-gain-pill">+${Math.round(
@@ -322,9 +452,9 @@ function renderDeductionRowsHtml(
       )}</span><span class="ml-sb-gain-pill">+${Math.round(
         Math.max(0, d.gain)
       )}</span></div><div class="ml-sb-mcard-title">${escapeHtml(
-        d.title
+        getLocalizedDeductionTitle(d, lang)
       )}</div><div class="ml-sb-issue-symptom">${escapeHtml(
-        d.symptom
+        getLocalizedDeductionSymptom(d, lang)
       )}</div><div class="ml-sb-mcard-foot"><div class="ml-sb-mcard-refs">${refHtml}</div>${renderDeductionActionButton(
         d,
         actionBusyKey,

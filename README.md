@@ -41,9 +41,9 @@ MemLoom v2 solves this with six core capabilities:
 > Explore the interactive diagram in [`docs/architecture/memloom-architecture.html`](docs/architecture/memloom-architecture.html) (vector exports: [Light SVG](docs/architecture/memloom-architecture.light.svg) · [Dark SVG](docs/architecture/memloom-architecture.dark.svg)). Full architectural deep-dive in [`docs/architecture.md`](docs/architecture.md).
 
 **At a Glance:**
-- **Three Unified Surfaces**: CLI (`memloom`), MCP stdio server + MCP App UI (14 tools, 3 resources), and localhost Web UI (`127.0.0.1:4317`) all call one `MemLoomEngine` facade (`src/service.ts`).
+- **Three Unified Surfaces**: CLI (`memloom`), MCP stdio server + MCP App UI (`54` tools: `16 memory_*` + `1 open_memloom` + `37 app_*`, `6` resources), and localhost Web UI (`127.0.0.1:4317`) all call one `MemLoomEngine` facade (`src/service.ts`).
 - **Four Local Subsystems**: Ingestion & Secret Redaction, Hybrid Search & MINJA-Safe Prefetch, Offline Dream & Wiki Compiler, and Observational Memory (`Observer` + `Reflector`).
-- **Plain Markdown First**: `<vault>/memories/`, `inbox/`, and `MEMORY.md` are the permanent source of truth; `.memloom/index.sqlite` (SQLite WASM FTS5 + vectors) is a disposable accelerator rebuildable anytime via `memloom reindex`.
+- **Plain Markdown First**: `<vault>/memories/`, `inbox/`, and `MEMORY.md` are the permanent source of truth; `.memloom/index.sqlite` (`better-sqlite3` when available, with `node-sqlite3-wasm` zero-compile fallback) is a disposable accelerator rebuildable anytime via `memloom reindex`.
 
 ---
 
@@ -59,7 +59,7 @@ MemLoom v2 solves this with six core capabilities:
 
 1. **Ingest & Redact**: Connectors pull local files, Agent transcripts, PDFs, or SSRF-checked URLs, stripping secrets and tagging trust (`verified`, `auto`, or `untrusted`).
 2. **Triage or Save**: Auto-distilled items stage in `inbox/` for human review; approved or direct saves write atomically into `<vault>/memories/*.md` with bi-temporal fields (`validFrom`, `validTo`).
-3. **Hybrid Index Sync**: Every write immediately syncs the local SQLite WASM FTS5 + vector index.
+3. **Hybrid Index Sync**: Every write immediately syncs the local SQLite FTS5 + vector index (`better-sqlite3` preferred, `node-sqlite3-wasm` zero-compile fallback).
 4. **3-Layer Recall & MINJA Gate**: Agents browse L1 catalogs, run L2 hybrid `asOf` searches, or prefetch per-turn snippets strictly filtered to `verified` active memories.
 5. **Offline Dream & Wiki**: `memloom dream` normalizes relative dates, flags duplicates/conflicts, rebuilds `<=200`-line `MEMORY.md`, and compiles `<vault>/wiki/<scope>.md`.
 
@@ -176,7 +176,7 @@ npm run build
 npm run install:agy-plugin -- --init-vault
 ```
 
-It bundles `plugin.json`, `assets/logo.svg`, `mcp_config.json` (with `open_memloom` Sidebar/Side Pane entrypoints + 14 `memory_*` tools + 21 hidden `app_*` UI tools + bilingual Chinese/English UI), 3-layer Progressive Disclosure rules (`rules/AGENTS.md`), `skills/memloom-triage/SKILL.md`, and GUI-PATH-safe lifecycle hooks (`hooks.json`). See [`plugins/antigravity/README.md`](./plugins/antigravity/README.md) for Cursor, Claude Code, and Codex configuration snippets.
+It bundles `plugin.json`, `assets/logo.svg`, `mcp_config.json` (with `open_memloom` Sidebar/Side Pane entrypoints + 16 `memory_*` tools + 37 hidden `app_*` UI tools = 54 tools, 6 resources, bilingual Chinese/English UI), 3-layer Progressive Disclosure rules (`rules/AGENTS.md`), `skills/memloom-triage/SKILL.md`, and GUI-PATH-safe lifecycle hooks (`hooks.json`). See [`plugins/antigravity/README.md`](./plugins/antigravity/README.md) for Cursor, Claude Code, and Codex configuration snippets.
 
 ---
 

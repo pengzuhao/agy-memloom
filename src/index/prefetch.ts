@@ -695,10 +695,11 @@ export async function prefetchMemories(
 
     const entry = hit.entry;
     if (!passesMinjaSecurityGate(entry, { allowAutoTrust, asOfMs, nowMs })) {
-      // Count relevant untrusted/inbox/superseded items that were blocked by MINJA
+      // Count relevant untrusted/auto/inbox/superseded items blocked by MINJA
       if (
-        hit.score >= Math.min(minScore, 0.38) ||
-        hit.breakdown.bm25 >= 0.2
+        hit.score >= Math.min(minScore, 0.25) ||
+        hit.breakdown.bm25 >= 0.12 ||
+        hit.breakdown.vector >= 0.25
       ) {
         skippedUntrusted += 1;
       }

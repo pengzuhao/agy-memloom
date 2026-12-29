@@ -232,10 +232,6 @@ export async function loadBootstrap(probeOllama = true): Promise<void> {
       if (!state.inboxActiveId && visibleNow.length > 0 && window.innerWidth >= 860) {
         state.inboxActiveId = visibleNow[0]?.id ?? null;
       }
-      if (state.inboxFocusTotal < visibleNow.length + state.inboxFocusDone || visibleNow.length === 0) {
-        state.inboxFocusTotal = visibleNow.length;
-        state.inboxFocusDone = 0;
-      }
 
       state.connectors = data.connectors ?? [];
       state.embeddingPresets = data.embeddings?.presets ?? [];
@@ -837,7 +833,7 @@ export async function runConnectorIngest(
     showToast(baseSummary, r.errors.length > 0 && r.fetched === 0);
     await loadBootstrap(false);
     if (r.inboxCreated > 0) {
-      state.view = 'import';
+      state.view = 'inbox';
       state.importSubView = 'inbox';
       if (!state.inboxActiveId && state.inboxItems.length > 0 && window.innerWidth >= 860) {
         state.inboxActiveId =
@@ -953,7 +949,7 @@ export async function importDroppedFiles(fileList: FileList | File[]): Promise<v
     showToast(state.importBanner.text, !state.importBanner.ok);
     await loadBootstrap(false);
     if (totalCreated > 0) {
-      state.view = 'import';
+      state.view = 'inbox';
       state.importSubView = 'inbox';
       if (!state.inboxActiveId && state.inboxItems.length > 0 && window.innerWidth >= 860) {
         state.inboxActiveId =

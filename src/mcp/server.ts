@@ -281,7 +281,7 @@ export function createDaemonProxyEngine(
  * Create a configured MemLoom MCP server exposing:
  * - 16 model-facing `memory_*` tools with ToolAnnotations + typed `outputSchema`/`structuredContent`
  * - 1 MCP App entrypoint tool (`open_memloom`) for Antigravity Sidebar (`global`) & Side Pane (`aux_pane`)
- * - 34 app-only `app_*` tools (`_meta.ui.visibility: ["app"]`) hidden from model prompts
+ * - 37 app-only `app_*` tools (`_meta.ui.visibility: ["app"]`) hidden from model prompts
  * - 5 static MCP resources (`memloom://stats`, `memloom://inbox`, `memloom://memory-md`, `memloom://ops-index`, `ui://memloom/app.html`)
  * - 1 dynamic `ResourceTemplate` (`memloom://memory/{id}`) with curated listing & prefix autocomplete
  * - Official `resources/subscribe` & `resources/unsubscribe` support with `notifyResourceUpdated(uri)`

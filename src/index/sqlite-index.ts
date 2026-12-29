@@ -2610,7 +2610,7 @@ export class SqliteIndexStore {
       else if (status === 'superseded') supersededCount += 1;
       else if (status === 'archived') archivedCount += 1;
 
-      if (needsReview && (status === 'active' || status === 'inbox')) {
+      if (needsReview && status === 'active') {
         needsReviewCount += 1;
       }
 

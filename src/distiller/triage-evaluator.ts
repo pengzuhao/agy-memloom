@@ -505,9 +505,13 @@ export class InboxTriageEvaluator {
       }
     }
 
+    // Enrich batch items with within-batch near-duplicate detection so repeated
+    // templates in the same inbox batch do not all score 93-100 as "novel".
+    const effectiveBatchItems = attachIntraBatchDuplicates(batchItems);
+
     const uncachedForLlm: InboxTriageBatchItem[] = [];
 
-    for (const entry of batchItems) {
+    for (const entry of effectiveBatchItems) {
       const baseFingerprint = buildItemFingerprint(entry.item, entry.similar);
 
       if (!force) {
@@ -1138,6 +1142,116 @@ function buildHeuristicKeepReason(
   }
 }
 
+const BATCH_DUP_REASON_MARKER = '批内近重复候选';
+const BATCH_DUP_SIMILARITY_THRESHOLD = 0.72;
+
+function extractSimilarityGrams(text: string): Set<string> {
+  const normalized = text
+    .toLowerCase()
+    .replace(/^>\s*\*\*review hint\*\*.*$/gim, '')
+    .replace(/[#*_`>|()[\]{}.,;:!?"'\/\\-]/g, ' ')
+    .replace(/\b\d+\b/g, (num) => (num.length >= 4 ? num : '#'))
+    .replace(/\s+/g, ' ')
+    .trim();
+  const grams = new Set<string>();
+  if (!normalized) return grams;
+
+  const words = normalized.split(' ').filter((w) => w.length >= 2 && w !== '#');
+  for (const w of words) {
+    grams.add(`w:${w}`);
+  }
+  const cjk = normalized.replace(/[^\u3400-\u9fff]/g, '');
+  for (let i = 0; i < cjk.length - 1; i++) {
+    grams.add(`c:${cjk.slice(i, i + 2)}`);
+  }
+  return grams;
+}
+
+function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+  for (const g of small) {
+    if (big.has(g)) inter += 1;
+  }
+  const union = a.size + b.size - inter;
+  return union === 0 ? 0 : inter / union;
+}
+
+/**
+ * Compute pairwise similarity inside an inbox batch and attach `similar` pointers
+ * to near-duplicate copies while keeping each cluster's primary representative untouched.
+ */
+function attachIntraBatchDuplicates(
+  batchItems: InboxTriageBatchItem[]
+): InboxTriageBatchItem[] {
+  if (batchItems.length <= 1) return batchItems;
+
+  const gramCache = batchItems.map((entry) => ({
+    titleGrams: extractSimilarityGrams(entry.item.title ?? ''),
+    bodyGrams: extractSimilarityGrams(
+      `${entry.item.title ?? ''}\n${entry.item.summary ?? ''}\n${entry.item.content ?? ''}`
+    ),
+  }));
+
+  // Keep richer/longer items (or earlier items on tie) as the canonical representative.
+  const order = batchItems
+    .map((entry, idx) => ({
+      idx,
+      len: (entry.item.content ?? '').trim().length,
+      createdAt: entry.item.createdAt ?? '',
+    }))
+    .sort((a, b) => {
+      if (b.len !== a.len) return b.len - a.len;
+      return a.createdAt.localeCompare(b.createdAt);
+    })
+    .map((x) => x.idx);
+
+  const canonicalIndices: number[] = [];
+  const batchDupMatch = new Map<number, InboxTriageSimilarMatch>();
+
+  for (const idx of order) {
+    const cur = gramCache[idx]!;
+    let bestSim = 0;
+    let bestRepIdx = -1;
+
+    for (const repIdx of canonicalIndices) {
+      const rep = gramCache[repIdx]!;
+      const bodySim = jaccardSimilarity(cur.bodyGrams, rep.bodyGrams);
+      const titleSim = jaccardSimilarity(cur.titleGrams, rep.titleGrams);
+      const combined = Math.max(bodySim, bodySim * 0.7 + titleSim * 0.3);
+      if (combined > bestSim) {
+        bestSim = combined;
+        bestRepIdx = repIdx;
+      }
+    }
+
+    if (bestRepIdx >= 0 && bestSim >= BATCH_DUP_SIMILARITY_THRESHOLD) {
+      const repItem = batchItems[bestRepIdx]!.item;
+      batchDupMatch.set(idx, {
+        id: repItem.id,
+        title: repItem.title,
+        similarity: Number(Math.min(0.99, bestSim).toFixed(4)),
+        reason: BATCH_DUP_REASON_MARKER,
+      });
+    } else {
+      canonicalIndices.push(idx);
+    }
+  }
+
+  return batchItems.map((entry, idx) => {
+    const batchMatch = batchDupMatch.get(idx);
+    if (!batchMatch) return entry;
+    if (entry.similar && entry.similar.similarity >= batchMatch.similarity) {
+      return entry;
+    }
+    return {
+      ...entry,
+      similar: batchMatch,
+    };
+  });
+}
+
 function buildHeuristicDiscardReason(
   tags: InboxDiscardReasonTag[],
   similar?: InboxTriageSimilarMatch | null,
@@ -1147,6 +1261,9 @@ function buildHeuristicDiscardReason(
   switch (primary) {
     case 'near-duplicate': {
       const pct = similar ? Math.round(similar.similarity * 100) : 80;
+      if (similar?.reason === BATCH_DUP_REASON_MARKER && similar.title) {
+        return `与本批待审候选「${similar.title}」相似度 ${pct}%（批内近重复），建议仅保留一条`;
+      }
       return similar?.title
         ? `与已有记忆「${similar.title}」相似度 ${pct}%，建议取消或合并`
         : `与现有记忆高度重复（${pct}%），建议取消或合并`;

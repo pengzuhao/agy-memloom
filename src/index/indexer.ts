@@ -663,7 +663,8 @@ export class SqliteHybridIndex {
     const memoryMdPath = path.join(inferredRoot, 'MEMORY.md');
     try {
       const content = fs.readFileSync(memoryMdPath, 'utf8');
-      const lines = content.length === 0 ? 0 : content.split(/\r?\n/).length;
+      const stripped = content.replace(/\r?\n$/, '');
+      const lines = stripped.length === 0 ? 0 : stripped.split(/\r?\n/).length;
       const bytes = Buffer.byteLength(content, 'utf8');
       return { memoryMdLines: lines, memoryMdBytes: bytes };
     } catch {

@@ -8,7 +8,6 @@
 export { boot, render } from './main.js';
 export {
   DEFAULT_APP_VIEW,
-  DEFAULT_INBOX_VIEW_MODE,
   HIGH_CONFIDENCE_DUPLICATE_THRESHOLD,
   buildAuditReportMarkdown,
   buildSaveWikiDocArgs,
@@ -26,7 +25,6 @@ export {
   formatLockElapsed,
   formatReviewReason,
   getDefaultInboxRecTab,
-  getFocusTriageQueue,
   getInboxQuickActionTargets,
   getObservationalSampleConversation,
   getVisibleInboxBuckets,
